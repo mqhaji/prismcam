@@ -1,0 +1,20 @@
+* text=auto eol=lf
+
+*.swift text diff=swift
+*.metal text
+*.h text
+*.m text
+*.md text
+*.json text
+*.plist text
+*.strings text
+
+*.pbxproj text eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.heic binary
+*.dng binary
+*.icc binary
+*.icns binary
+*.pdf binary
