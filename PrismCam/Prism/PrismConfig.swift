@@ -1,0 +1,391 @@
+import Foundation
+import simd
+
+// MARK: - Enums matching prism_standalone.hlsl v1.0.0
+
+public enum PrismContrastFunction: Int32, CaseIterable, Codable, Identifiable, Sendable {
+    case anchored = 0
+    case pow = 1
+
+    public var id: Int32 { rawValue }
+    public var displayName: String {
+        switch self {
+        case .anchored: return "Anchored"
+        case .pow: return "Power (POW)"
+        }
+    }
+}
+
+public enum PrismShoulderMode: Int32, CaseIterable, Codable, Identifiable, Sendable {
+    case cInfinityRolloff = 0
+    case cInfinityReinhard = 1
+
+    public var id: Int32 { rawValue }
+    public var displayName: String {
+        switch self {
+        case .cInfinityRolloff: return "C∞ Rolloff"
+        case .cInfinityReinhard: return "C∞ Reinhard"
+        }
+    }
+}
+
+public enum PrismGamutTarget: Int32, CaseIterable, Codable, Identifiable, Sendable {
+    case off = 0
+    case bt709 = 1
+    case displayP3 = 2
+    case bt2020 = 3
+
+    public var id: Int32 { rawValue }
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .bt709: return "BT.709"
+        case .displayP3: return "Display P3"
+        case .bt2020: return "BT.2020"
+        }
+    }
+}
+
+public enum PrismInputGamutMode: Int32, CaseIterable, Codable, Identifiable, Sendable {
+    case off = 0
+    case cieLocus = 1
+    case bt709 = 2
+    case displayP3 = 3
+    case bt2020 = 4
+
+    public var id: Int32 { rawValue }
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .cieLocus: return "CIE Locus"
+        case .bt709: return "BT.709"
+        case .displayP3: return "Display P3"
+        case .bt2020: return "BT.2020"
+        }
+    }
+}
+
+public enum PrismAuthoringGamut: String, CaseIterable, Codable, Identifiable, Sendable {
+    case bt709
+    case p3
+    case bt2020
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .bt709: return "BT.709"
+        case .p3: return "Display P3"
+        case .bt2020: return "BT.2020"
+        }
+    }
+}
+
+public enum SDRTransferFunction: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Encodes pure L^(1/2.2) pixels and embeds a Pure Gamma 2.2 ICC profile.
+    /// Exact on both unmanaged 2.2 displays and color-managed displays.
+    case gamma22ICC
+    /// Encodes pure L^(1/2.2) pixels tagged as sRGB (for legacy pipelines that ignore ICC profiles).
+    case gamma22RawSRGBTag
+    /// Standard IEC 61966-2-1 sRGB piecewise curve.
+    case sRGB
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .gamma22ICC: return "Gamma 2.2 (ICC)"
+        case .gamma22RawSRGBTag: return "Gamma 2.2 (Raw)"
+        case .sRGB: return "sRGB (Piecewise)"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .gamma22ICC:
+            return "Pure 2.2 power curve with matching ICC profile — accurate on both 2.2 and color-managed displays."
+        case .gamma22RawSRGBTag:
+            return "Pure 2.2 pixel values tagged as sRGB — avoids shadow crush on unmanaged 2.2 displays if ICC is stripped."
+        case .sRGB:
+            return "Standard piecewise sRGB encoding."
+        }
+    }
+}
+
+public enum ExportContainerFormat: String, CaseIterable, Codable, Identifiable, Sendable {
+    case heic10GainMap
+    case jpegGainMap
+    case heic10SDR
+    case jpegSDR
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .heic10GainMap: return "HEIC 10-bit + HDR"
+        case .jpegGainMap: return "JPEG + HDR Gain Map"
+        case .heic10SDR: return "HEIC 10-bit SDR"
+        case .jpegSDR: return "JPEG SDR"
+        }
+    }
+
+    public var includesHDRGainMap: Bool {
+        switch self {
+        case .heic10GainMap, .jpegGainMap: return true
+        case .heic10SDR, .jpegSDR: return false
+        }
+    }
+
+    public var isHEIC: Bool {
+        switch self {
+        case .heic10GainMap, .heic10SDR: return true
+        case .jpegGainMap, .jpegSDR: return false
+        }
+    }
+}
+
+public enum RAWCaptureMode: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// True single-frame Bayer sensor RAW — zero Apple Smart HDR / Deep Fusion / sharpening.
+    case bayerRAW
+    /// Apple ProRAW decoded strictly linearly (boostAmount=0, localToneMapAmount=0).
+    case linearProRAW
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .bayerRAW: return "Pure Bayer RAW"
+        case .linearProRAW: return "Linear ProRAW"
+        }
+    }
+}
+
+// MARK: - Flight-First Primary Authoring Parameters
+
+public struct PrismFlightSettings: Codable, Equatable, Sendable {
+    public var gamut: PrismAuthoringGamut = .bt709
+    public var strength: Double = 1.0
+    public var rAtten: Double = 75.0
+    public var rHue: Double = 6.0
+    public var gAtten: Double = 85.0
+    public var gHue: Double = -2.0
+    public var bAtten: Double = 78.0
+    public var bHue: Double = 0.0
+
+    /// Optional custom 3x3 row-major inset matrix imported from Prism Primary Tool.
+    /// When non-nil (9 finite values), overrides Flight-First Oklab solving.
+    public var importedInsetRowMajor: [Double]? = nil
+
+    public static let prismDefault = PrismFlightSettings()
+
+    public static let abneyNeutral = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 75, rHue: 0,
+        gAtten: 85, gHue: 0,
+        bAtten: 78, bHue: 0
+    )
+
+    public static let warmFire = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 75, rHue: 14,
+        gAtten: 85, gHue: -5,
+        bAtten: 78, bHue: 0
+    )
+
+    public static let coolCinema = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 75, rHue: 3,
+        gAtten: 85, gHue: 4,
+        bAtten: 78, bHue: -6
+    )
+
+    public static let wideP3Filmic = PrismFlightSettings(
+        gamut: .p3, strength: 1.0,
+        rAtten: 75, rHue: 6,
+        gAtten: 85, gHue: -2,
+        bAtten: 78, bHue: 0
+    )
+
+    public static let neutralNoInset = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 0, rHue: 0,
+        gAtten: 0, gHue: 0,
+        bAtten: 0, bHue: 0
+    )
+}
+
+// MARK: - Complete User Settings (Persisted & Per-Photo Re-Developable)
+
+public struct PrismSettings: Codable, Equatable, Sendable {
+    // Primary authoring
+    public var flight: PrismFlightSettings = .prismDefault
+
+    // Pre-Prism exposure trim (stops)
+    public var exposureEV: Float = 0.0
+
+    // HDR headroom control — restrained default (+1.25 EV = 2.38x SDR white)
+    // so midtones and diffuse white match SDR UI and only specular highlights extend gently into HDR.
+    public var hdrPeakStops: Float = 1.25
+
+    // Gamut conditioning & targets
+    public var inputGamutMode: PrismInputGamutMode = .displayP3
+    public var sdrOutputGamut: PrismGamutTarget = .bt709
+    public var hdrOutputGamut: PrismGamutTarget = .displayP3
+    public var gamutExpansionGuard: Bool = true
+
+    // Shoulder
+    public var shoulderMode: PrismShoulderMode = .cInfinityReinhard
+    public var compressionStrength: Float = 1.5
+    public var whiteClip: Float = 100.0
+
+    // Tonal grading (defaults to Prism Primary Tool "Prism Recommended" curve)
+    public var contrastFunction: PrismContrastFunction = .pow
+    public var anchorIn: Float = 0.18
+    public var anchorOut: Float = 0.175
+    public var contrast: Float = 1.075
+    public var deepShadowSlider: Float = 0.0 // mapped via pow(x, 5) matching authoring.js
+    public var highlightDefinition: Float = 1.0
+    public var shadowSoftness: Float = 0.56
+    public var highlightIntensity: Float = 1.0
+    public var shadowBrightness: Float = 0.72
+
+    // Chroma grading
+    public var saturation: Float = 1.0
+    public var highlightSaturation: Float = 1.0
+    public var blowout: Float = 0.0
+
+    // RAW demosaic preferences (all Apple tone curves & sharpening remain OFF)
+    public var captureMode: RAWCaptureMode = .bayerRAW
+    public var luminanceNoiseReduction: Float = 0.0
+    public var colorNoiseReduction: Float = 0.25
+    public var lensCorrectionEnabled: Bool = true
+    public var highlightRecoveryEnabled: Bool = true
+    public var whiteBalanceTempOffset: Float = 0.0 // Kelvin delta
+    public var whiteBalanceTintOffset: Float = 0.0 // Tint delta
+
+    // Export preferences
+    public var sdrTransferFunction: SDRTransferFunction = .gamma22ICC
+    public var exportFormat: ExportContainerFormat = .heic10GainMap
+    public var saveRawDNGToPhotos: Bool = false
+    public var compressionQuality: Float = 0.94
+
+    public var deepShadow: Float {
+        let clamped = max(0.0, min(1.0, deepShadowSlider))
+        return powf(clamped, 5.0)
+    }
+
+    /// Linear peak value relative to SDR diffuse white (1.0).
+    public var hdrPeakLinear: Float {
+        max(1.0, exp2f(hdrPeakStops))
+    }
+
+    public static let prismRecommended = PrismSettings()
+
+    public static let prismNeutralGrade: PrismSettings = {
+        var s = PrismSettings()
+        s.anchorIn = 0.18
+        s.anchorOut = 0.18
+        s.contrast = 1.0
+        s.deepShadowSlider = 0.0
+        s.highlightDefinition = 1.0
+        s.shadowSoftness = 1.0
+        s.highlightIntensity = 1.0
+        s.shadowBrightness = 1.0
+        s.saturation = 1.0
+        s.highlightSaturation = 1.0
+        s.blowout = 0.0
+        return s
+    }()
+
+    public static let storageKey = "com.prismcam.settings.v1"
+
+    public static func loadSaved() -> PrismSettings {
+        guard let data = UserDefaults.standard.data(forKey: storageKey),
+              let decoded = try? JSONDecoder().decode(PrismSettings.self, from: data) else {
+            return .prismRecommended
+        }
+        return decoded
+    }
+
+    public func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
+// MARK: - GPU Uniform Buffer Layout (must match PrismUniforms in PrismShaders.metal exactly)
+
+public struct PrismUniforms {
+    public var insetCol0: SIMD4<Float>
+    public var insetCol1: SIMD4<Float>
+    public var insetCol2: SIMD4<Float>
+
+    public var outsetCol0: SIMD4<Float>
+    public var outsetCol1: SIMD4<Float>
+    public var outsetCol2: SIMD4<Float>
+
+    public var yWeights: SIMD4<Float>      // xyz = y_weights, w = exposureMultiplier
+    public var anchorAndPeak: SIMD4<Float> // x = anchor_in, y = anchor_out, z = tone_map_peak, w = tone_map_white_clip
+    public var toneParams0: SIMD4<Float>   // x = contrast, y = deep_shadow, z = highlight_definition, w = shadow_softness
+    public var toneParams1: SIMD4<Float>   // x = highlight_intensity, y = shadow_brightness, z = compression_strength, w = blowout
+    public var chromaParams: SIMD4<Float>  // x = saturation, y = highlight_saturation, z = splitPosition, w = displayHeadroom
+    public var modes: SIMD4<Int32>         // x = contrast_function, y = shoulder_mode, z = output_gamut_mode, w = input_gamut_mode
+    public var flags: SIMD4<Int32>         // x = gamut_expansion_guard (0/1), y = outputTransferMode (0=linear, 1=gamma22, 2=sRGB), z = gamutWarning (0/1), w = sdrPreviewClip (0/1)
+
+    public init(
+        settings: PrismSettings,
+        resolved: PrismResolvedMatrices,
+        peakLinear: Float,
+        outputGamut: PrismGamutTarget,
+        outputTransferMode: Int32 = 0,
+        splitPosition: Float = 0.0,
+        displayHeadroom: Float = 1.0,
+        gamutWarning: Bool = false,
+        sdrPreviewClip: Bool = false
+    ) {
+        let inset = resolved.insetSIMD
+        let outset = resolved.outsetSIMD
+        self.insetCol0 = SIMD4<Float>(inset.columns.0, 0)
+        self.insetCol1 = SIMD4<Float>(inset.columns.1, 0)
+        self.insetCol2 = SIMD4<Float>(inset.columns.2, 0)
+
+        self.outsetCol0 = SIMD4<Float>(outset.columns.0, 0)
+        self.outsetCol1 = SIMD4<Float>(outset.columns.1, 0)
+        self.outsetCol2 = SIMD4<Float>(outset.columns.2, 0)
+
+        self.yWeights = SIMD4<Float>(resolved.yWeightsSIMD, exp2f(settings.exposureEV))
+        self.anchorAndPeak = SIMD4<Float>(
+            max(settings.anchorIn, 1e-6),
+            max(settings.anchorOut, 0.0),
+            max(peakLinear, max(settings.anchorOut, 0.0) + 1e-6),
+            max(settings.whiteClip, 0.001)
+        )
+        self.toneParams0 = SIMD4<Float>(
+            settings.contrast,
+            settings.deepShadow,
+            settings.highlightDefinition,
+            settings.shadowSoftness
+        )
+        self.toneParams1 = SIMD4<Float>(
+            settings.highlightIntensity,
+            settings.shadowBrightness,
+            max(settings.compressionStrength, 1.0),
+            settings.blowout
+        )
+        self.chromaParams = SIMD4<Float>(
+            settings.saturation,
+            settings.highlightSaturation,
+            splitPosition,
+            displayHeadroom
+        )
+        self.modes = SIMD4<Int32>(
+            settings.contrastFunction.rawValue,
+            settings.shoulderMode.rawValue,
+            outputGamut.rawValue,
+            settings.inputGamutMode.rawValue
+        )
+        self.flags = SIMD4<Int32>(
+            settings.gamutExpansionGuard ? 1 : 0,
+            outputTransferMode,
+            gamutWarning ? 1 : 0,
+            sdrPreviewClip ? 1 : 0
+        )
+    }
+}

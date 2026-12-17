@@ -1,0 +1,428 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B00100010001000100000001 /* PrismCamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000001 /* PrismCamApp.swift */; };
+		B00100010001000100000002 /* PrismConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000002 /* PrismConfig.swift */; };
+		B00100010001000100000003 /* PrismPrimaryAuthoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000003 /* PrismPrimaryAuthoring.swift */; };
+		B00100010001000100000004 /* PrismShaders.metal in Resources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000004 /* PrismShaders.metal */; };
+		B00100010001000100000005 /* ColorSpaceFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000005 /* ColorSpaceFactory.swift */; };
+		B00100010001000100000006 /* PrismMetalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000006 /* PrismMetalEngine.swift */; };
+		B00100010001000100000007 /* RAWProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000007 /* RAWProcessor.swift */; };
+		B00100010001000100000008 /* PhotoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000008 /* PhotoExporter.swift */; };
+		B00100010001000100000009 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000009 /* CameraManager.swift */; };
+		B00100010001000100000010 /* EDRViewfinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000010 /* EDRViewfinderView.swift */; };
+		B00100010001000100000011 /* GalleryStripModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000011 /* GalleryStripModel.swift */; };
+		B00100010001000100000012 /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000012 /* CameraScreen.swift */; };
+		B00100010001000100000013 /* PrismControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000013 /* PrismControlsSheet.swift */; };
+		B00100010001000100000014 /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000014 /* DevelopView.swift */; };
+		B00100010001000100000015 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000015 /* Assets.xcassets */; };
+		B00100010001000100000020 /* PrismMathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000020 /* PrismMathTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D00100010001000100000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = P00100010001000100000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T00100010001000100000001;
+			remoteInfo = PrismCam;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		F00100010001000100000001 /* PrismCamApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismCamApp.swift; sourceTree = "<group>"; };
+		F00100010001000100000002 /* PrismConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismConfig.swift; sourceTree = "<group>"; };
+		F00100010001000100000003 /* PrismPrimaryAuthoring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismPrimaryAuthoring.swift; sourceTree = "<group>"; };
+		F00100010001000100000004 /* PrismShaders.metal */ = {isa = PBXFileReference; explicitFileType = text; path = PrismShaders.metal; sourceTree = "<group>"; };
+		F00100010001000100000005 /* ColorSpaceFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorSpaceFactory.swift; sourceTree = "<group>"; };
+		F00100010001000100000006 /* PrismMetalEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismMetalEngine.swift; sourceTree = "<group>"; };
+		F00100010001000100000007 /* RAWProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAWProcessor.swift; sourceTree = "<group>"; };
+		F00100010001000100000008 /* PhotoExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExporter.swift; sourceTree = "<group>"; };
+		F00100010001000100000009 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
+		F00100010001000100000010 /* EDRViewfinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDRViewfinderView.swift; sourceTree = "<group>"; };
+		F00100010001000100000011 /* GalleryStripModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStripModel.swift; sourceTree = "<group>"; };
+		F00100010001000100000012 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
+		F00100010001000100000013 /* PrismControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismControlsSheet.swift; sourceTree = "<group>"; };
+		F00100010001000100000014 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
+		F00100010001000100000015 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F00100010001000100000016 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F00100010001000100000020 /* PrismMathTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismMathTests.swift; sourceTree = "<group>"; };
+		F00100010001000100000098 /* PrismCam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PrismCam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F00100010001000100000099 /* PrismCamTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PrismCamTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FR0100010001000100000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FR0100010001000100000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00100010001000100000001 /* Root */ = {
+			isa = PBXGroup;
+			children = (
+				G00100010001000100000002 /* PrismCam */,
+				G00100010001000100000008 /* PrismCamTests */,
+				G00100010001000100000009 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G00100010001000100000002 /* PrismCam */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000001 /* PrismCamApp.swift */,
+				F00100010001000100000016 /* Info.plist */,
+				G00100010001000100000003 /* Prism */,
+				G00100010001000100000004 /* Imaging */,
+				G00100010001000100000005 /* Camera */,
+				G00100010001000100000006 /* UI */,
+				G00100010001000100000007 /* Resources */,
+			);
+			path = PrismCam;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000003 /* Prism */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000002 /* PrismConfig.swift */,
+				F00100010001000100000003 /* PrismPrimaryAuthoring.swift */,
+				F00100010001000100000004 /* PrismShaders.metal */,
+			);
+			path = Prism;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000004 /* Imaging */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000005 /* ColorSpaceFactory.swift */,
+				F00100010001000100000006 /* PrismMetalEngine.swift */,
+				F00100010001000100000007 /* RAWProcessor.swift */,
+				F00100010001000100000008 /* PhotoExporter.swift */,
+			);
+			path = Imaging;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000005 /* Camera */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000009 /* CameraManager.swift */,
+				F00100010001000100000010 /* EDRViewfinderView.swift */,
+			);
+			path = Camera;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000006 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000011 /* GalleryStripModel.swift */,
+				F00100010001000100000012 /* CameraScreen.swift */,
+				F00100010001000100000013 /* PrismControlsSheet.swift */,
+				F00100010001000100000014 /* DevelopView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000007 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000015 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000008 /* PrismCamTests */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000020 /* PrismMathTests.swift */,
+			);
+			path = PrismCamTests;
+			sourceTree = "<group>";
+		};
+		G00100010001000100000009 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F00100010001000100000098 /* PrismCam.app */,
+				F00100010001000100000099 /* PrismCamTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T00100010001000100000001 /* PrismCam */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CL0100010001000100000002 /* Build configuration list for PBXNativeTarget "PrismCam" */;
+			buildPhases = (
+				SO0100010001000100000001 /* Sources */,
+				FR0100010001000100000001 /* Frameworks */,
+				RE0100010001000100000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PrismCam;
+			productName = PrismCam;
+			productReference = F00100010001000100000098 /* PrismCam.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T00100010001000100000002 /* PrismCamTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CL0100010001000100000003 /* Build configuration list for PBXNativeTarget "PrismCamTests" */;
+			buildPhases = (
+				SO0100010001000100000002 /* Sources */,
+				FR0100010001000100000002 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				TD0100010001000100000001 /* PBXTargetDependency */,
+			);
+			name = PrismCamTests;
+			productName = PrismCamTests;
+			productReference = F00100010001000100000099 /* PrismCamTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		P00100010001000100000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2730;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					T00100010001000100000001 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					T00100010001000100000002 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = T00100010001000100000001;
+					};
+				};
+			};
+			buildConfigurationList = CL0100010001000100000001 /* Build configuration list for PBXProject "PrismCam" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00100010001000100000001 /* Root */;
+			productRefGroup = G00100010001000100000009 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T00100010001000100000001 /* PrismCam */,
+				T00100010001000100000002 /* PrismCamTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		RE0100010001000100000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00100010001000100000015 /* Assets.xcassets in Resources */,
+				B00100010001000100000004 /* PrismShaders.metal in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		SO0100010001000100000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00100010001000100000001 /* PrismCamApp.swift in Sources */,
+				B00100010001000100000002 /* PrismConfig.swift in Sources */,
+				B00100010001000100000003 /* PrismPrimaryAuthoring.swift in Sources */,
+				B00100010001000100000005 /* ColorSpaceFactory.swift in Sources */,
+				B00100010001000100000006 /* PrismMetalEngine.swift in Sources */,
+				B00100010001000100000007 /* RAWProcessor.swift in Sources */,
+				B00100010001000100000008 /* PhotoExporter.swift in Sources */,
+				B00100010001000100000009 /* CameraManager.swift in Sources */,
+				B00100010001000100000010 /* EDRViewfinderView.swift in Sources */,
+				B00100010001000100000011 /* GalleryStripModel.swift in Sources */,
+				B00100010001000100000012 /* CameraScreen.swift in Sources */,
+				B00100010001000100000013 /* PrismControlsSheet.swift in Sources */,
+				B00100010001000100000014 /* DevelopView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		SO0100010001000100000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B00100010001000100000020 /* PrismMathTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		TD0100010001000100000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T00100010001000100000001 /* PrismCam */;
+			targetProxy = D00100010001000100000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		BC0100010001000100000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_DEBUG_DYLIB = NO;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = NO;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		BC0100010001000100000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.3;
+				MTL_FAST_MATH = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		BC0100010001000100000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PrismCam/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				MTL_FAST_MATH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		BC0100010001000100000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = PrismCam/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				MTL_FAST_MATH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		BC0100010001000100000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PrismCam.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PrismCam";
+			};
+			name = Debug;
+		};
+		BC0100010001000100000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PrismCam.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PrismCam";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		CL0100010001000100000001 /* Build configuration list for PBXProject "PrismCam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC0100010001000100000001 /* Debug */,
+				BC0100010001000100000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		CL0100010001000100000002 /* Build configuration list for PBXNativeTarget "PrismCam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC0100010001000100000003 /* Debug */,
+				BC0100010001000100000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		CL0100010001000100000003 /* Build configuration list for PBXNativeTarget "PrismCamTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BC0100010001000100000005 /* Debug */,
+				BC0100010001000100000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = P00100010001000100000001 /* Project object */;
+}
