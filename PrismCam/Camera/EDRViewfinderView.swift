@@ -17,7 +17,7 @@ private struct PreviewTransformUniforms {
 
 // MARK: - Live Viewfinder
 
-/// Real-time 60fps Metal EDR viewfinder running the exact Prism v1.0.0 shader live
+/// Real-time 60fps Metal EDR viewfinder running the exact Prism v1.1.0 shader live
 /// on iPhone 13 Pro's Super Retina XDR display (`wantsExtendedDynamicRangeContent = true`).
 struct EDRViewfinderView: UIViewRepresentable {
     /// Focus callbacks receive the AVFoundation point of interest and the touch location in the view.

@@ -8,7 +8,7 @@ This project includes a Metal Shading Language and Swift port of the Prism tone 
 
 - **Creator:** Jon (OopyDoopy)
 - **Upstream:** https://github.com/OopyDoopy/Prism-Primary-Tool
-- **Ported Sources:** `reference/prism_standalone.hlsl` (v1.0.0) and `authoring.js`
+- **Ported Sources:** `reference/prism_standalone.hlsl` (v1.1.0) and `authoring.js`
 - **License:** MIT
 
 ```text

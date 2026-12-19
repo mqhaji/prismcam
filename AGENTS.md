@@ -14,9 +14,9 @@
 - `PrismCam/Imaging/` — Shared Metal compute/render pipelines (`PrismMetalEngine.swift`), linear `CIRAWFilter` demosaic (`RAWProcessor.swift`), color spaces (`ColorSpaceFactory.swift`), and 10-bit HEIC/JPEG + ISO 21496-1 RGB Gain Map export (`PhotoExporter.swift`).
 - `PrismCam/Prism/` — Prism settings/uniforms (`PrismConfig.swift`), primary authoring (`PrismPrimaryAuthoring.swift`), GPU white balance trim (`PrismWhiteBalance.swift`), and Metal kernels (`PrismShaders.metal`, bundled as a text resource and compiled at runtime).
 - `PrismCam/UI/`
-  - Camera: `CameraScreen.swift` (root screen), `PrismControlsSheet.swift` (live Prism controls), `PreviewDisplayMode.swift` (HDR / SDR / Split).
+  - Camera: `CameraScreen.swift` (root screen, with the Prism dock below the live viewfinder), `PreviewDisplayMode.swift` (HDR / SDR / Split).
   - Gallery: `GalleryView.swift` (grid, selection, sharing), `GalleryStore.swift` (`CapturedPhotoRecord` and on-disk captures).
-  - RAW Lab: `DevelopView.swift` (editor screen), `PhotosStyleEditorDock.swift` (control dock), `PhotosRulerDial.swift` (ruler and dial controls), `PhotoZoom.swift` (zoom/pan math), `ExportOptionsSheet.swift` (export settings, shared with the camera).
+  - RAW Lab: `DevelopView.swift` (editor screen), `PhotosStyleEditorDock.swift` (Prism control dock, shared with the camera), `PhotosRulerDial.swift` (ruler and dial controls), `PhotoZoom.swift` (zoom/pan math), `ExportOptionsSheet.swift` (export settings, shared with the camera).
 - `PrismCamTests/` — Unit tests for Prism math, uniform layout, shader warnings, gallery order, and zoom (`PrismMathTests.swift`).
 
 ---

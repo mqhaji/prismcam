@@ -86,11 +86,6 @@ struct GalleryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.black, for: .navigationBar)
             .toolbar { topBar }
-            .safeAreaInset(edge: .bottom) {
-                if isSelecting {
-                    selectionActionBar
-                }
-            }
             .navigationDestination(for: GalleryRoute.self) { route in
                 destination(for: route)
             }
@@ -185,7 +180,7 @@ struct GalleryView: View {
             Button {
                 if let dngURL { shareItem = ShareSheetItem(urls: [dngURL]) }
             } label: {
-                Label("Share Original RAW (.dng)", systemImage: "doc.badge.arrow.up")
+                Label("Share RAW (DNG)", systemImage: "doc.badge.arrow.up")
             }
             .disabled(dngURL == nil)
         }
@@ -200,27 +195,15 @@ struct GalleryView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "photo.stack")
-                .font(.system(size: 42))
-                .foregroundStyle(.secondary)
-            Text("No Captures Yet")
-                .font(.headline)
-            Text("Photos you shoot with PrismCam appear here. Import a .dng file to develop it in the RAW Lab.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-            Button {
-                showFileImporter = true
-            } label: {
-                Label("Import DNG", systemImage: "folder.badge.plus")
-                    .fontWeight(.semibold)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.yellow)
-            .foregroundStyle(.black)
-            .disabled(isImporting)
+        ContentUnavailableView {
+            Label("No Photos Yet", systemImage: "photo.stack")
+        } description: {
+            Text("Photos you take appear here. You can also import a DNG to develop it with Prism.")
+        } actions: {
+            Button("Import DNG") { showFileImporter = true }
+                .buttonStyle(.borderedProminent)
+                .foregroundStyle(.black)
+                .disabled(isImporting)
         }
     }
 
@@ -228,18 +211,45 @@ struct GalleryView: View {
 
     @ToolbarContentBuilder
     private var topBar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button("Close") { dismiss() }
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                showFileImporter = true
-            } label: {
-                Image(systemName: "folder.badge.plus")
+        if isSelecting {
+            ToolbarItem(placement: .topBarLeading) {
+                let allSelected = selection.count == records.count
+                Button(allSelected ? "Deselect All" : "Select All") {
+                    selection = allSelected ? [] : Set(records.map(\.id))
+                }
             }
-            .accessibilityLabel("Import DNG")
-            .disabled(isImporting || isSelecting)
-
+            ToolbarItem(placement: .bottomBar) {
+                let urls = selectedShareURLs
+                Button("Share", systemImage: "square.and.arrow.up") {
+                    shareItem = ShareSheetItem(urls: urls)
+                }
+                .disabled(urls.isEmpty)
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    requestDelete(ids: selection)
+                }
+                .tint(.red)
+                .disabled(selection.isEmpty)
+            }
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Close") { dismiss() }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button("Import DNG", systemImage: "folder.badge.plus") { showFileImporter = true }
+                        .disabled(isImporting)
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .tint(.white)
+                .accessibilityLabel("More")
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             if !records.isEmpty {
                 Button(isSelecting ? "Done" : "Select") {
                     withAnimation(.easeInOut(duration: 0.18)) {
@@ -260,43 +270,6 @@ struct GalleryView: View {
         chronologicalRecords
             .filter { selection.contains($0.id) }
             .compactMap { GalleryStore.shared.exportedFileURL(for: $0) }
-    }
-
-    private var selectionActionBar: some View {
-        let shareURLs = selectedShareURLs
-        return HStack {
-            Button {
-                shareItem = ShareSheetItem(urls: shareURLs)
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 44, height: 44)
-            }
-            .disabled(shareURLs.isEmpty)
-            .accessibilityLabel("Share")
-
-            Spacer()
-
-            Text(selectionTitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.white)
-
-            Spacer()
-
-            Button(role: .destructive) {
-                requestDelete(ids: selection)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 44, height: 44)
-            }
-            .tint(.red)
-            .disabled(selection.isEmpty)
-            .accessibilityLabel("Delete")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(.ultraThinMaterial)
     }
 
     // MARK: - Navigation
@@ -448,7 +421,7 @@ private struct GalleryTile: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if record.hasHDR {
-                    badge(String(format: "+%.1f EV", record.peakStopsAboveSDR), color: .yellow)
+                    badge(String(format: "HDR +%.2f", record.peakStopsAboveSDR), color: .yellow)
                 }
             }
             .overlay {
@@ -494,7 +467,7 @@ private struct GalleryTile: View {
     private var accessibilityText: String {
         var parts = ["Photo, \(record.date.formatted(date: .abbreviated, time: .shortened))"]
         if record.dngFileName != nil { parts.append("RAW") }
-        if record.hasHDR { parts.append(String(format: "HDR plus %.1f EV", record.peakStopsAboveSDR)) }
+        if record.hasHDR { parts.append(String(format: "HDR plus %.2f EV", record.peakStopsAboveSDR)) }
         return parts.joined(separator: ", ")
     }
 }

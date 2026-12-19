@@ -139,7 +139,7 @@ final class PrismMetalEngine: @unchecked Sendable {
 
     // MARK: - Compute Passes
 
-    /// Runs the exact Prism v1.0.0 tonemapper compute kernel on a linear BT.709 GPU texture.
+    /// Runs the exact Prism v1.1.0 tonemapper compute kernel on a linear BT.709 GPU texture.
     func runPrismCompute(
         inputTexture: MTLTexture,
         uniforms: PrismUniforms,

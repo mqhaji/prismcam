@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-// MARK: - Enums matching prism_standalone.hlsl v1.0.0
+// MARK: - Enums matching prism_standalone.hlsl v1.1.0
 
 enum PrismContrastFunction: Int32, CaseIterable, Codable, Identifiable, Sendable {
     case anchored = 0
@@ -165,6 +165,9 @@ struct PrismFlightSettings: Codable, Equatable, Sendable {
     /// Optional custom 3x3 row-major inset matrix imported from Prism Primary Tool.
     /// When non-nil (9 finite values), overrides Flight-First Oklab solving.
     var importedInsetRowMajor: [Double]?
+    /// Insets at attenuation 0 and 1 that came with `importedInsetRowMajor`. Nil derives them from it.
+    var importedInsetLowRowMajor: [Double]?
+    var importedInsetHighRowMajor: [Double]?
 
     static let prismDefault = PrismFlightSettings()
 
@@ -189,6 +192,20 @@ struct PrismFlightSettings: Codable, Equatable, Sendable {
         bAtten: 78, bHue: -6
     )
 
+    static let bluePurple = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 75, rHue: 6,
+        gAtten: 85, gHue: -2,
+        bAtten: 78, bHue: 10
+    )
+
+    static let punchyNeon = PrismFlightSettings(
+        gamut: .bt709, strength: 1.0,
+        rAtten: 75, rHue: 12,
+        gAtten: 85, gHue: 6,
+        bAtten: 78, bHue: -10
+    )
+
     static let wideP3Filmic = PrismFlightSettings(
         gamut: .p3, strength: 1.0,
         rAtten: 75, rHue: 6,
@@ -202,6 +219,31 @@ struct PrismFlightSettings: Codable, Equatable, Sendable {
         gAtten: 0, gHue: 0,
         bAtten: 0, bHue: 0
     )
+
+    /// Presets in display order, shared by every preset picker.
+    static let presets: [(title: String, flight: PrismFlightSettings)] = [
+        ("Prism Default", .prismDefault),
+        ("Wide P3 Filmic", .wideP3Filmic),
+        ("Abney Neutral", .abneyNeutral),
+        ("Warm Fire", .warmFire),
+        ("Blue→Purple", .bluePurple),
+        ("Punchy Neon", .punchyNeon),
+        ("Cool Cinema", .coolCinema),
+        ("Neutral", .neutralNoInset),
+    ]
+
+    mutating func applyImport(_ primaries: PrismImportedPrimaries) {
+        importedInsetRowMajor = primaries.mid
+        importedInsetLowRowMajor = primaries.low
+        importedInsetHighRowMajor = primaries.high
+    }
+
+    /// Returns to the Flight-First Oklab solver.
+    mutating func clearImport() {
+        importedInsetRowMajor = nil
+        importedInsetLowRowMajor = nil
+        importedInsetHighRowMajor = nil
+    }
 }
 
 // MARK: - Complete User Settings (Persisted & Per-Photo Re-Developable)
@@ -245,7 +287,8 @@ struct PrismSettings: Codable, Equatable, Sendable {
     // Chroma grading
     var saturation: Float = 1.0
     var highlightSaturation: Float = 1.0
-    var blowout: Float = 0.0
+    /// Blends the low, mid, and high insets: 0.5 keeps the primaries as authored, more desaturates highlights.
+    var attenuation: Float = 0.5
 
     // RAW demosaic preferences (all Apple tone curves & sharpening remain OFF)
     var captureMode: RAWCaptureMode = .bayerRAW
@@ -290,9 +333,14 @@ struct PrismSettings: Codable, Equatable, Sendable {
         s.shadowBrightness = 1.0
         s.saturation = 1.0
         s.highlightSaturation = 1.0
-        s.blowout = 0.0
+        s.attenuation = 0.5
         return s
     }()
+
+    /// Quick HDR peak choices in stops above SDR white, shared by every HDR peak control.
+    static let hdrPeakPresets: [(title: String, stops: Float)] = [
+        ("SDR", 0.0), ("+1.25", 1.25), ("+2.0", 2.0), ("+2.3 (1k)", 2.3), ("+3.0", 3.0),
+    ]
 
     private static let storageKey = "com.prismcam.settings.v1"
 
@@ -321,6 +369,54 @@ struct PrismSettings: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Decoding
+
+extension PrismSettings {
+    /// Settings saved by older builds lack newer keys, which keep their defaults. Failing instead would
+    /// discard the saved settings or the whole gallery index.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func value<Value: Decodable>(_ key: CodingKeys, _ fallback: Value) throws -> Value {
+            try container.decodeIfPresent(Value.self, forKey: key) ?? fallback
+        }
+        self.init()
+
+        flight = try value(.flight, flight)
+        exposureEV = try value(.exposureEV, exposureEV)
+        hdrPeakStops = try value(.hdrPeakStops, hdrPeakStops)
+        inputGamutMode = try value(.inputGamutMode, inputGamutMode)
+        sdrOutputGamut = try value(.sdrOutputGamut, sdrOutputGamut)
+        hdrOutputGamut = try value(.hdrOutputGamut, hdrOutputGamut)
+        gamutExpansionGuard = try value(.gamutExpansionGuard, gamutExpansionGuard)
+        shoulderMode = try value(.shoulderMode, shoulderMode)
+        compressionStrength = try value(.compressionStrength, compressionStrength)
+        whiteClip = try value(.whiteClip, whiteClip)
+        contrastFunction = try value(.contrastFunction, contrastFunction)
+        anchorIn = try value(.anchorIn, anchorIn)
+        anchorOut = try value(.anchorOut, anchorOut)
+        contrast = try value(.contrast, contrast)
+        deepShadowSlider = try value(.deepShadowSlider, deepShadowSlider)
+        highlightDefinition = try value(.highlightDefinition, highlightDefinition)
+        shadowSoftness = try value(.shadowSoftness, shadowSoftness)
+        highlightIntensity = try value(.highlightIntensity, highlightIntensity)
+        shadowBrightness = try value(.shadowBrightness, shadowBrightness)
+        saturation = try value(.saturation, saturation)
+        highlightSaturation = try value(.highlightSaturation, highlightSaturation)
+        attenuation = try value(.attenuation, attenuation)
+        captureMode = try value(.captureMode, captureMode)
+        luminanceNoiseReduction = try value(.luminanceNoiseReduction, luminanceNoiseReduction)
+        colorNoiseReduction = try value(.colorNoiseReduction, colorNoiseReduction)
+        lensCorrectionEnabled = try value(.lensCorrectionEnabled, lensCorrectionEnabled)
+        highlightRecoveryEnabled = try value(.highlightRecoveryEnabled, highlightRecoveryEnabled)
+        whiteBalanceTempOffset = try value(.whiteBalanceTempOffset, whiteBalanceTempOffset)
+        whiteBalanceTintOffset = try value(.whiteBalanceTintOffset, whiteBalanceTintOffset)
+        sdrTransferFunction = try value(.sdrTransferFunction, sdrTransferFunction)
+        exportFormat = try value(.exportFormat, exportFormat)
+        saveRawDNGToPhotos = try value(.saveRawDNGToPhotos, saveRawDNGToPhotos)
+        compressionQuality = try value(.compressionQuality, compressionQuality)
+    }
+}
+
 // MARK: - Curve Presets
 
 extension PrismSettings {
@@ -337,13 +433,38 @@ extension PrismSettings {
         shadowBrightness = preset.shadowBrightness
         saturation = preset.saturation
         highlightSaturation = preset.highlightSaturation
-        blowout = preset.blowout
+        attenuation = preset.attenuation
     }
 
     func matchesToneCurve(of preset: PrismSettings) -> Bool {
         var candidate = self
         candidate.applyToneCurve(of: preset)
         return candidate == self
+    }
+}
+
+// MARK: - Visual Edits
+
+extension PrismSettings {
+    /// Applies the whole look of `preset` (tone, color, primaries, RAW development), keeping the
+    /// capture source and every export preference.
+    mutating func resetVisualEdits(to preset: PrismSettings) {
+        var next = preset
+        next.captureMode = captureMode
+        next.sdrOutputGamut = sdrOutputGamut
+        next.hdrOutputGamut = hdrOutputGamut
+        next.sdrTransferFunction = sdrTransferFunction
+        next.exportFormat = exportFormat
+        next.saveRawDNGToPhotos = saveRawDNGToPhotos
+        next.compressionQuality = compressionQuality
+        self = next
+    }
+
+    /// True when the look differs from Prism Recommended, whatever the capture and export choices.
+    var hasVisualEdits: Bool {
+        var recommended = self
+        recommended.resetVisualEdits(to: .prismRecommended)
+        return recommended != self
     }
 }
 
@@ -364,7 +485,8 @@ struct PrismUniforms {
     var anchorAndPeak: SIMD4<Float>
     /// x = contrast, y = deep_shadow, z = highlight_definition, w = shadow_softness
     var toneParams0: SIMD4<Float>
-    /// x = highlight_intensity, y = shadow_brightness, z = compression_strength, w = blowout
+    /// x = highlight_intensity, y = shadow_brightness, z = compression_strength,
+    /// w = attenuation (already resolved into inset, outset, and yWeights)
     var toneParams1: SIMD4<Float>
     /// x = saturation, y = highlight_saturation, z = splitPosition, w = displayHeadroom
     var chromaParams: SIMD4<Float>
@@ -390,17 +512,18 @@ struct PrismUniforms {
         gamutWarning: Bool = false,
         sdrPreviewClip: Bool = false
     ) {
-        let inset = resolved.insetSIMD
-        let outset = resolved.outsetSIMD
-        self.insetCol0 = SIMD4<Float>(inset.columns.0, 0)
-        self.insetCol1 = SIMD4<Float>(inset.columns.1, 0)
-        self.insetCol2 = SIMD4<Float>(inset.columns.2, 0)
+        let formation = resolved.resolved(attenuation: settings.attenuation)
+        let inset = formation.inset.columns
+        let outset = formation.outset.columns
+        self.insetCol0 = SIMD4<Float>(SIMD3<Float>(inset.0), 0)
+        self.insetCol1 = SIMD4<Float>(SIMD3<Float>(inset.1), 0)
+        self.insetCol2 = SIMD4<Float>(SIMD3<Float>(inset.2), 0)
 
-        self.outsetCol0 = SIMD4<Float>(outset.columns.0, 0)
-        self.outsetCol1 = SIMD4<Float>(outset.columns.1, 0)
-        self.outsetCol2 = SIMD4<Float>(outset.columns.2, 0)
+        self.outsetCol0 = SIMD4<Float>(SIMD3<Float>(outset.0), 0)
+        self.outsetCol1 = SIMD4<Float>(SIMD3<Float>(outset.1), 0)
+        self.outsetCol2 = SIMD4<Float>(SIMD3<Float>(outset.2), 0)
 
-        self.yWeights = SIMD4<Float>(resolved.yWeightsSIMD, exp2f(settings.exposureEV))
+        self.yWeights = SIMD4<Float>(SIMD3<Float>(formation.yWeights), exp2f(settings.exposureEV))
         self.anchorAndPeak = SIMD4<Float>(
             max(settings.anchorIn, 1e-6),
             max(settings.anchorOut, 0.0),
@@ -417,7 +540,7 @@ struct PrismUniforms {
             settings.highlightIntensity,
             settings.shadowBrightness,
             max(settings.compressionStrength, 1.0),
-            settings.blowout
+            settings.attenuation
         )
         self.chromaParams = SIMD4<Float>(
             settings.saturation,

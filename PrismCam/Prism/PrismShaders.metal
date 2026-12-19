@@ -2,8 +2,8 @@
 using namespace metal;
 
 // ============================================================================
-//  Prism Tone Mapping v1.0.0 — Faithful Metal Shading Language Port
-//  Ported 1:1 from prism_standalone.hlsl (Copyright (c) 2026 OopyDoopy, MIT)
+//  Prism Tone Mapping v1.1.0 — Faithful Metal Shading Language Port
+//  Ported 1:1 from prism_standalone.hlsl v1.1.0 (Copyright (c) 2026 OopyDoopy, MIT)
 //  RenoDX helpers (Copyright (c) 2025-2026 Carlos Lopez Jr., MIT)
 // ============================================================================
 
@@ -49,7 +49,7 @@ struct PrismUniforms {
     float4 yWeights;      // xyz = y_weights, w = exposureMultiplier
     float4 anchorAndPeak; // x = anchor_in, y = anchor_out, z = tone_map_peak, w = tone_map_white_clip
     float4 toneParams0;   // x = contrast, y = deep_shadow, z = highlight_definition, w = shadow_softness
-    float4 toneParams1;   // x = highlight_intensity, y = shadow_brightness, z = compression_strength, w = blowout
+    float4 toneParams1;   // x = highlight_intensity, y = shadow_brightness, z = compression_strength, w = attenuation (already resolved into inset, outset, and y_weights on the CPU)
     float4 chromaParams;  // x = saturation, y = highlight_saturation, z = splitPosition, w = displayHeadroom
     int4   modes;         // x = contrast_function, y = shoulder_mode, z = output_gamut_mode, w = input_gamut_mode
     int4   flags;         // x = gamut_expansion_guard, y = outputTransferMode (0=linear,1=gamma22,2=sRGB), z = gamutWarning, w = sdrPreviewClip
@@ -79,7 +79,7 @@ struct PrismConfig {
     float contrast;
     float saturation;
     float highlight_saturation;
-    float blowout;
+    float attenuation;
     float deep_shadow;
     float highlight_definition;
     float shadow_softness;
@@ -105,7 +105,7 @@ static inline PrismConfig unpackConfig(constant PrismUniforms& u) {
     cfg.contrast = u.toneParams0.x;
     cfg.saturation = u.chromaParams.x;
     cfg.highlight_saturation = u.chromaParams.y;
-    cfg.blowout = u.toneParams1.w;
+    cfg.attenuation = u.toneParams1.w;
     cfg.deep_shadow = u.toneParams0.y;
     cfg.highlight_definition = u.toneParams0.z;
     cfg.shadow_softness = u.toneParams0.w;
@@ -399,9 +399,7 @@ static inline float computeHighlightSaturationScale(float highlight_rolloff, thr
 }
 
 static inline float3 applyChromaGrading(float3 color, float highlight_rolloff, thread const PrismConfig& config) {
-    const float strength = saturate(config.blowout * highlight_rolloff);
-    const float availability = mix(1.0f, 1.0f / (1.0f + config.tone_map_peak / max(config.anchor_out.x, 1e-9f)), strength);
-    const float amount = config.saturation * computeHighlightSaturationScale(highlight_rolloff, config) * availability;
+    const float amount = config.saturation * computeHighlightSaturationScale(highlight_rolloff, config);
     if (abs(amount - 1.0f) <= 1e-5f) return color;
     return applyYChromaScale(color, amount, config);
 }

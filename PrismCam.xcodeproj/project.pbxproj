@@ -20,7 +20,6 @@
 		B00100010001000100000010 /* EDRViewfinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000010 /* EDRViewfinderView.swift */; };
 		B00100010001000100000011 /* GalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000011 /* GalleryStore.swift */; };
 		B00100010001000100000012 /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000012 /* CameraScreen.swift */; };
-		B00100010001000100000013 /* PrismControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000013 /* PrismControlsSheet.swift */; };
 		B00100010001000100000014 /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000014 /* DevelopView.swift */; };
 		B00100010001000100000021 /* PreviewDisplayMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000021 /* PreviewDisplayMode.swift */; };
 		B00100010001000100000026 /* PhotoZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000026 /* PhotoZoom.swift */; };
@@ -56,7 +55,6 @@
 		F00100010001000100000010 /* EDRViewfinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDRViewfinderView.swift; sourceTree = "<group>"; };
 		F00100010001000100000011 /* GalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStore.swift; sourceTree = "<group>"; };
 		F00100010001000100000012 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
-		F00100010001000100000013 /* PrismControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismControlsSheet.swift; sourceTree = "<group>"; };
 		F00100010001000100000014 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
 		F00100010001000100000021 /* PreviewDisplayMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewDisplayMode.swift; sourceTree = "<group>"; };
 		F00100010001000100000026 /* PhotoZoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoZoom.swift; sourceTree = "<group>"; };
@@ -148,7 +146,6 @@
 			children = (
 				F00100010001000100000011 /* GalleryStore.swift */,
 				F00100010001000100000012 /* CameraScreen.swift */,
-				F00100010001000100000013 /* PrismControlsSheet.swift */,
 				F00100010001000100000014 /* DevelopView.swift */,
 				F00100010001000100000021 /* PreviewDisplayMode.swift */,
 				F00100010001000100000026 /* PhotoZoom.swift */,
@@ -289,7 +286,6 @@
 				B00100010001000100000010 /* EDRViewfinderView.swift in Sources */,
 				B00100010001000100000011 /* GalleryStore.swift in Sources */,
 				B00100010001000100000012 /* CameraScreen.swift in Sources */,
-				B00100010001000100000013 /* PrismControlsSheet.swift in Sources */,
 				B00100010001000100000014 /* DevelopView.swift in Sources */,
 				B00100010001000100000021 /* PreviewDisplayMode.swift in Sources */,
 				B00100010001000100000026 /* PhotoZoom.swift in Sources */,

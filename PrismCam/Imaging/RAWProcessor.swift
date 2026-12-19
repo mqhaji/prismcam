@@ -20,7 +20,7 @@ struct ProcessedRAWResult {
 
 /// Decodes Bayer RAW or Linear ProRAW DNG data into pure scene-linear BT.709 floats
 /// with ALL Apple tone curves, local tone mapping, gamut mapping, and sharpening disabled,
-/// then applies Prism v1.0.0 in Metal for both SDR and restrained HDR renditions.
+/// then applies Prism v1.1.0 in Metal for both SDR and restrained HDR renditions.
 final class RAWProcessor: @unchecked Sendable {
     enum ProcessingError: LocalizedError {
         case invalidRAWData
@@ -217,11 +217,11 @@ final class RAWProcessor: @unchecked Sendable {
         // Attach EXIF/TIFF/GPS metadata to primary SDR image
         var taggedMetadata = metadata
         if var tiff = taggedMetadata[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-            tiff[kCGImagePropertyTIFFSoftware as String] = "PrismCam (Prism v1.0.0)"
+            tiff[kCGImagePropertyTIFFSoftware as String] = "PrismCam (Prism v1.1.0)"
             taggedMetadata[kCGImagePropertyTIFFDictionary as String] = tiff
         } else {
             taggedMetadata[kCGImagePropertyTIFFDictionary as String] = [
-                kCGImagePropertyTIFFSoftware as String: "PrismCam (Prism v1.0.0)"
+                kCGImagePropertyTIFFSoftware as String: "PrismCam (Prism v1.1.0)"
             ]
         }
         let sdrWithMeta = sdrCI.settingProperties(taggedMetadata)

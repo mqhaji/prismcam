@@ -96,6 +96,7 @@ struct DevelopView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 moreMenu
             }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .confirmationAction) {
                 exportButton
             }
@@ -244,51 +245,30 @@ struct DevelopView: View {
                 Button {
                     share(rawShareURL)
                 } label: {
-                    Label("Share Original RAW (.dng)", systemImage: "doc.badge.arrow.up")
+                    Label("Share RAW (DNG)", systemImage: "doc.badge.arrow.up")
                 }
                 .disabled(!canShareRAW)
-
-                Button {
-                    showFileImporter = true
-                } label: {
-                    Label("Import DNG", systemImage: "folder.badge.plus")
-                }
             }
 
             Section {
+                Toggle("HDR Highlight Map", systemImage: "sun.max", isOn: $showHDRHighlights)
+                    .disabled(effectiveMode == .sdr || linearPreviewTexture == nil)
+
                 Button {
                     showExportSettings = true
                 } label: {
                     Label("Export Settings…", systemImage: "gearshape")
                 }
                 .disabled(!hasPhoto)
-            }
 
-            Section {
-                Button {
-                    showHDRHighlights.toggle()
+                Menu {
+                    Button("Prism Recommended") { settings.resetVisualEdits(to: .prismRecommended) }
+                    Button("Neutral Grade") { settings.resetVisualEdits(to: .prismNeutralGrade) }
                 } label: {
-                    Label(
-                        showHDRHighlights ? "Hide HDR > 1.0 Map" : "Show HDR > 1.0 Map",
-                        systemImage: showHDRHighlights ? "checkmark.circle.fill" : "sun.max"
-                    )
+                    Label("Reset Edits", systemImage: "arrow.counterclockwise")
                 }
-                .disabled(effectiveMode == .sdr || linearPreviewTexture == nil)
+                .disabled(!hasPhoto)
             }
-
-            Section {
-                Button {
-                    resetVisualEdits(to: .prismRecommended)
-                } label: {
-                    Label("Reset to Prism Recommended", systemImage: "arrow.counterclockwise")
-                }
-                Button {
-                    resetVisualEdits(to: .prismNeutralGrade)
-                } label: {
-                    Label("Reset to Neutral Grade", systemImage: "circle.lefthalf.filled")
-                }
-            }
-            .disabled(!hasPhoto)
 
             if selectedRecord != nil {
                 Section {
@@ -297,12 +277,14 @@ struct DevelopView: View {
                     } label: {
                         Label("Delete Photo", systemImage: "trash")
                     }
+                    .tint(.red)
                     .disabled(isExporting)
                 }
             }
         } label: {
             Image(systemName: "ellipsis")
         }
+        .tint(.white)
         .accessibilityLabel("More")
     }
 
@@ -325,18 +307,6 @@ struct DevelopView: View {
             return GalleryStore.shared.dngFileURL(for: record)
         }
         return activeImportURL
-    }
-
-    private func resetVisualEdits(to preset: PrismSettings) {
-        var next = preset
-        next.exportFormat = settings.exportFormat
-        next.sdrTransferFunction = settings.sdrTransferFunction
-        next.sdrOutputGamut = settings.sdrOutputGamut
-        next.hdrOutputGamut = settings.hdrOutputGamut
-        next.compressionQuality = settings.compressionQuality
-        next.saveRawDNGToPhotos = settings.saveRawDNGToPhotos
-        next.captureMode = settings.captureMode
-        settings = next
     }
 
     private func share(_ url: URL?) {
@@ -501,24 +471,24 @@ struct DevelopView: View {
 
     // MARK: - Empty State
 
+    @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "camera.aperture")
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
-            Text("No RAW DNG Selected")
-                .font(.headline)
-            Text("Shoot a RAW photo or import a .dng file to tune Prism non-destructively.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-            Button("Import DNG File") {
-                showFileImporter = true
+        if selectedRecord != nil {
+            ContentUnavailableView(
+                activeDNGData == nil ? "No RAW File" : "RAW Could Not Be Opened",
+                systemImage: "camera.aperture",
+                description: Text("This photo can't be developed, but its saved version can still be shared.")
+            )
+        } else {
+            ContentUnavailableView {
+                Label("No RAW Selected", systemImage: "camera.aperture")
+            } description: {
+                Text("Import a DNG file to develop it with Prism.")
+            } actions: {
+                Button("Import DNG") { showFileImporter = true }
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(.black)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.yellow)
-            .foregroundStyle(.black)
         }
     }
 
@@ -647,7 +617,6 @@ struct DevelopView: View {
                     activeDNGData = nil
                     linearPreviewTexture = nil
                     isDecoding = false
-                    statusMessage = "This capture was not a RAW DNG."
                     return
                 }
                 activeDNGData = loaded

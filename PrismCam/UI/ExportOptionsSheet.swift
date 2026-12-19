@@ -1,16 +1,24 @@
 import SwiftUI
 
-/// Output preferences for the RAW Lab. They never change the grade, so they live behind
-/// "Export Settings…" instead of in the editing dock.
+/// Output preferences shared by the camera and the RAW Lab. They never change the grade, so they live
+/// behind "Export Settings…" instead of in the editing dock.
 struct ExportOptionsSheet: View {
     @Binding var settings: PrismSettings
 
     @Environment(\.dismiss) private var dismiss
 
+    /// Whole percents, without the tick marks a stepped slider would draw.
+    private var quality: Binding<Float> {
+        Binding(
+            get: { settings.compressionQuality },
+            set: { settings.compressionQuality = ($0 * 100).rounded() / 100 }
+        )
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                ExportOptionsSections(settings: $settings)
+                optionSections
             }
             .navigationTitle("Export Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -23,13 +31,9 @@ struct ExportOptionsSheet: View {
         .presentationDetents([.medium, .large])
         .preferredColorScheme(.dark)
     }
-}
 
-/// Export form sections shared by the RAW Lab sheet and the camera's Prism controls.
-struct ExportOptionsSections: View {
-    @Binding var settings: PrismSettings
-
-    var body: some View {
+    @ViewBuilder
+    private var optionSections: some View {
         Section {
             Picker("Export Format", selection: $settings.exportFormat) {
                 ForEach(ExportContainerFormat.allCases) { format in
@@ -41,18 +45,18 @@ struct ExportOptionsSections: View {
                     Text("Quality")
                     Spacer()
                     Text("\(Int(round(settings.compressionQuality * 100)))%")
-                        .font(.caption.monospacedDigit())
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
                 .accessibilityHidden(true)
-                Slider(value: $settings.compressionQuality, in: 0.75...1.0, step: 0.01) {
+                Slider(value: quality, in: 0.75...1.0) {
                     Text("Quality")
                 }
                 .tint(.yellow)
             }
             Toggle("Save Original DNG to Photos", isOn: $settings.saveRawDNGToPhotos)
         } header: {
-            Text("Export")
+            Text("File")
         }
 
         Section {

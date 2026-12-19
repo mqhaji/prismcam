@@ -2,11 +2,14 @@ import SwiftUI
 
 // MARK: - Dock
 
-/// Fixed-height editor dock for the RAW Lab, laid out like the Photos editor:
+/// Fixed-height Prism editor dock shared by the camera and the RAW Lab, laid out like the Photos editor:
 /// active control (ruler or chips) → circular dial carousel → category tabs.
 ///
-/// Every row has a constant height, so the photo above never resizes or moves while controls change.
+/// Every row has a constant height, so the image above never resizes or moves while controls change.
 struct PhotosStyleEditorDock: View {
+    /// Total height of the rows in `body`, above the bottom safe area.
+    static let height: CGFloat = 198
+
     @Binding var settings: PrismSettings
     let resolvedMatrices: PrismResolvedMatrices
 
@@ -31,11 +34,11 @@ struct PhotosStyleEditorDock: View {
         VStack(spacing: 0) {
             activeControlRow
                 .frame(height: 64)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
             dialCarousel
-                .frame(height: 76)
-                .padding(.bottom, 4)
+                .frame(height: 80)
+                .padding(.bottom, 2)
             categoryBar
                 .frame(height: 44)
         }
@@ -44,8 +47,8 @@ struct PhotosStyleEditorDock: View {
         // The dock is a fixed-size tool palette: larger text would break the constant row heights.
         .dynamicTypeSize(.large)
         .sheet(isPresented: $showMatrixImport) {
-            PrismMatrixImportSheet { matrix in
-                settings.flight.importedInsetRowMajor = matrix
+            PrismMatrixImportSheet { primaries in
+                settings.flight.applyImport(primaries)
             }
         }
     }
@@ -96,7 +99,7 @@ struct PhotosStyleEditorDock: View {
     private func chipRowDetail(_ control: EditorControl) -> some View {
         switch control {
         case .primaryPresets:
-            let margin = resolvedMatrices.boundaryToeMarginPercent
+            let margin = resolvedMatrices.boundaryToeMarginPercent(attenuation: settings.attenuation)
             Text(String(format: "Toe margin %.2f%%", margin))
                 .foregroundStyle(margin >= 2.5 ? Color.green : Color.orange)
         case .matrixImport:
@@ -188,20 +191,13 @@ struct PhotosStyleEditorDock: View {
         case .highlightRecovery:
             return toggleChips(\.highlightRecoveryEnabled)
         case .primaryPresets:
-            return [
-                flightChip("Prism Default", .prismDefault),
-                flightChip("Wide P3 Filmic", .wideP3Filmic),
-                flightChip("Abney Neutral", .abneyNeutral),
-                flightChip("Warm Fire", .warmFire),
-                flightChip("Cool Cinema", .coolCinema),
-                flightChip("Neutral", .neutralNoInset),
-            ]
+            return PrismFlightSettings.presets.map { flightChip($0.title, $0.flight) }
         case .authoringGamut:
             return PrismAuthoringGamut.allCases.map { gamut in
                 EditorChip(title: gamut.displayName, isActive: settings.flight.gamut == gamut) {
                     guard settings.flight.gamut != gamut else { return }
                     settings.flight.gamut = gamut
-                    settings.flight.importedInsetRowMajor = nil
+                    settings.flight.clearImport()
                 }
             }
         case .matrixImport:
@@ -212,7 +208,7 @@ struct PhotosStyleEditorDock: View {
             ]
             if settings.flight.importedInsetRowMajor != nil {
                 let clearChip = EditorChip(title: "Clear Import", icon: "xmark", isActive: false) {
-                    settings.flight.importedInsetRowMajor = nil
+                    settings.flight.clearImport()
                 }
                 chips.append(clearChip)
             }
@@ -339,7 +335,7 @@ private struct EditorRulerRow: View {
 
     private var hdrPeakPresets: some View {
         HStack(spacing: 3) {
-            ForEach(Self.hdrPeakStops, id: \.title) { preset in
+            ForEach(PrismSettings.hdrPeakPresets, id: \.title) { preset in
                 let isActive = abs(settings.hdrPeakStops - preset.stops) < 0.026
                 Button {
                     withAnimation(.snappy(duration: 0.25)) {
@@ -362,10 +358,6 @@ private struct EditorRulerRow: View {
             }
         }
     }
-
-    private static let hdrPeakStops: [(title: String, stops: Float)] = [
-        ("SDR", 0.0), ("+1.25", 1.25), ("+2.0", 2.0), ("+2.3 (1k)", 2.3), ("+3.0", 3.0),
-    ]
 }
 
 // MARK: - Categories
@@ -406,7 +398,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
             }
             return controls + [.shoulderMode, .curveMode, .tonePresets]
         case .color:
-            return [.temperature, .tint, .saturation, .highlightSaturation, .blowout]
+            return [.temperature, .tint, .saturation, .highlightSaturation, .attenuation]
         case .primaries:
             return [
                 .primaryPresets, .authoringGamut, .flightStrength,
@@ -427,7 +419,7 @@ enum EditorControl: String, Identifiable {
     case highlightIntensity, highlightDefinition, anchorIn, anchorOut, whiteClip, compression
     case shoulderMode, curveMode, tonePresets
     // Color
-    case temperature, tint, saturation, highlightSaturation, blowout
+    case temperature, tint, saturation, highlightSaturation, attenuation
     // Primaries
     case primaryPresets, authoringGamut, flightStrength
     case redAttenuation, redHue, greenAttenuation, greenHue, blueAttenuation, blueHue, matrixImport
@@ -441,37 +433,38 @@ enum EditorControl: String, Identifiable {
         case .exposure: return ("Exposure", "Exposure", "plusminus.circle")
         case .hdrPeak: return ("HDR Peak", "HDR Peak", "sparkles")
         case .contrast: return ("Contrast", "Contrast", "circle.lefthalf.filled")
-        case .shadowSoftness: return ("Shadow Softness", "Shad Soft", "circle.dotted")
-        case .shadowBrightness: return ("Shadow Brightness", "Shad Brit", "circle.bottomhalf.filled")
+        case .shadowSoftness: return ("Shadow Softness", "Shadow\nSoftness", "circle.dotted")
+        case .shadowBrightness: return ("Shadow Brightness", "Shadow\nBrightness", "circle.bottomhalf.filled")
         case .tonePresets: return ("Curve Presets", "Presets", "wand.and.stars")
-        case .deepShadow: return ("Deep Shadow", "Deep Shad", "moon.fill")
-        case .highlightDefinition: return ("Highlight Definition", "Hi Def", "sun.haze")
-        case .highlightIntensity: return ("Highlight Intensity", "Hi Int", "sun.max")
+        case .deepShadow: return ("Deep Shadow", "Deep\nShadow", "moon.fill")
+        case .highlightDefinition: return ("Highlight Definition", "Highlight\nDefinition", "sun.haze")
+        case .highlightIntensity: return ("Highlight Intensity", "Highlight\nIntensity", "sun.max")
         case .anchorIn: return ("Anchor In", "Anchor In", "arrow.down.to.line")
         case .anchorOut: return ("Anchor Out", "Anchor Out", "arrow.up.to.line")
         case .whiteClip: return ("White Clip", "White Clip", "scissors")
-        case .compression: return ("Compression Strength", "Compress", "arrow.down.right.and.arrow.up.left")
-        case .shoulderMode: return ("Shoulder Curve", "Shoulder", "point.topleft.down.to.point.bottomright.curvepath")
-        case .curveMode: return ("Contrast Mode", "Curve Mode", "function")
-        case .saturation: return ("Saturation", "Sat", "drop.halffull")
-        case .highlightSaturation: return ("Highlight Saturation", "Hi Sat", "drop.fill")
-        case .blowout: return ("Blowout / Dechroma", "Blowout", "flame")
-        case .temperature: return ("Temp Offset", "Temp", "thermometer.medium")
-        case .tint: return ("Tint Offset", "Tint", "eyedropper")
+        case .compression: return ("Compression Strength", "Compression", "arrow.down.right.and.arrow.up.left")
+        case .shoulderMode:
+            return ("Shoulder Curve", "Shoulder\nCurve", "point.topleft.down.to.point.bottomright.curvepath")
+        case .curveMode: return ("Contrast Mode", "Contrast\nMode", "function")
+        case .saturation: return ("Saturation", "Saturation", "drop.halffull")
+        case .highlightSaturation: return ("Highlight Saturation", "Highlight\nSaturation", "drop.fill")
+        case .attenuation: return ("Attenuation", "Attenuation", "camera.filters")
+        case .temperature: return ("Temperature", "Temperature", "thermometer.medium")
+        case .tint: return ("Tint", "Tint", "eyedropper")
         case .primaryPresets: return ("Primary Presets", "Presets", "wand.and.stars")
-        case .authoringGamut: return ("Authoring Gamut", "Gamut", "triangle.inset.filled")
-        case .flightStrength: return ("Master Strength", "Strength", "slider.horizontal.3")
-        case .redAttenuation: return ("Red Attenuation", "R Atten", "r.circle")
-        case .redHue: return ("Red Hue Drift", "R Hue", "angle")
-        case .greenAttenuation: return ("Green Attenuation", "G Atten", "g.circle")
-        case .greenHue: return ("Green Hue Drift", "G Hue", "angle")
-        case .blueAttenuation: return ("Blue Attenuation", "B Atten", "b.circle")
-        case .blueHue: return ("Blue Hue Drift", "B Hue", "angle")
-        case .matrixImport: return ("Import Prism Primaries", "Import", "doc.on.clipboard")
-        case .lumaNR: return ("Luminance NR", "Luma NR", "circle.grid.3x3")
-        case .chromaNR: return ("Chroma NR", "Chroma NR", "circle.hexagongrid")
-        case .lensCorrection: return ("Optical Lens Correction", "Lens Fix", "camera.aperture")
-        case .highlightRecovery: return ("RAW Highlight Recovery", "Hi Recov", "sun.max.fill")
+        case .authoringGamut: return ("Authoring Gamut", "Authoring\nGamut", "triangle.inset.filled")
+        case .flightStrength: return ("Master Strength", "Master\nStrength", "slider.horizontal.3")
+        case .redAttenuation: return ("Red Attenuation", "Red\nAttenuation", "r.circle")
+        case .redHue: return ("Red Hue Drift", "Red\nHue", "angle")
+        case .greenAttenuation: return ("Green Attenuation", "Green\nAttenuation", "g.circle")
+        case .greenHue: return ("Green Hue Drift", "Green\nHue", "angle")
+        case .blueAttenuation: return ("Blue Attenuation", "Blue\nAttenuation", "b.circle")
+        case .blueHue: return ("Blue Hue Drift", "Blue\nHue", "angle")
+        case .matrixImport: return ("Import Prism Primaries", "Import\nMatrix", "doc.on.clipboard")
+        case .lumaNR: return ("Luminance NR", "Luminance\nNR", "circle.grid.3x3")
+        case .chromaNR: return ("Chroma NR", "Chroma\nNR", "circle.hexagongrid")
+        case .lensCorrection: return ("Lens Correction", "Lens\nCorrection", "camera.aperture")
+        case .highlightRecovery: return ("Highlight Recovery", "Highlight\nRecovery", "sun.max.fill")
         }
     }
 
@@ -528,8 +521,8 @@ enum EditorControl: String, Identifiable {
             return .init(\.highlightSaturation, 0...1.8, tick: 0.025, major: 10, step: 0.01) {
                 String(format: "%.2f", $0)
             }
-        case .blowout:
-            return .init(\.blowout, 0...1, tick: 0.02, major: 5, step: 0.01) { String(format: "%.2f", $0) }
+        case .attenuation:
+            return .init(\.attenuation, 0...1, tick: 0.02, major: 5, step: 0.01) { String(format: "%.2f", $0) }
         case .temperature:
             return .init(\.whiteBalanceTempOffset, -2500...2500, tick: 100, major: 5, step: 25) {
                 String(format: "%+.0f K", $0)
@@ -621,26 +614,37 @@ private struct EditorChipButton: View {
                         .font(.system(size: 11, weight: .semibold))
                 }
                 Text(chip.title)
-                    .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize()
             }
+        }
+        .buttonStyle(PrismChipStyle(isActive: chip.isActive))
+        .accessibilityAddTraits(chip.isActive ? .isSelected : [])
+    }
+}
+
+/// Preset / option capsule.
+private struct PrismChipStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(height: 30)
-            .foregroundStyle(chip.isActive ? Color.black : Color.white.opacity(0.9))
-            .background(chip.isActive ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+            .foregroundStyle(isActive ? Color.black : Color.white.opacity(0.9))
+            .background(isActive ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+            .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle().inset(by: -3))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(chip.isActive ? .isSelected : [])
     }
 }
 
 // MARK: - Matrix Import
 
-/// Text entry for a 3×3 inset matrix or the Prism Primary Tool's "Copy HLSL" output.
+/// Text entry for the Prism Primary Tool's HLSL (low, mid, and high insets) or a single 3×3 inset matrix.
 private struct PrismMatrixImportSheet: View {
-    let onApply: ([Double]) -> Void
+    let onApply: (PrismImportedPrimaries) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -653,9 +657,14 @@ private struct PrismMatrixImportSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Paste 9 row-major numbers, or Copy HLSL from the Prism Primary Tool.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text(
+                    """
+                    Paste HLSL from the Prism Primary Tool to import its low, mid, and high insets, or a \
+                    single 3×3 matrix as 9 row-major numbers.
+                    """
+                )
+                .font(.footnote)
+                .foregroundStyle(.secondary)
 
                 TextEditor(text: $text)
                     .font(.caption.monospaced())
@@ -674,7 +683,7 @@ private struct PrismMatrixImportSheet: View {
                     .tint(.gray)
 
                     if showParseError {
-                        Text("Could not parse a valid invertible 3×3 matrix.")
+                        Text("Could not find valid, invertible 3×3 matrices.")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -689,8 +698,8 @@ private struct PrismMatrixImportSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
-                        if let matrix = PrismPrimaryAuthoring.parseInsetMatrix(from: text) {
-                            onApply(matrix)
+                        if let primaries = PrismPrimaryAuthoring.parseImportedPrimaries(from: text) {
+                            onApply(primaries)
                             dismiss()
                         } else {
                             showParseError = true

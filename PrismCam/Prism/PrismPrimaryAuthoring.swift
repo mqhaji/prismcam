@@ -7,30 +7,94 @@ import simd
 
 // MARK: - Resolved Matrices
 
-/// Resolved 3x3 formation matrices for Prism v1.0.0.
-/// All arrays are stored in row-major order (matching HLSL / authoring.js),
-/// and converted to column-major `simd_float3x3` for Metal (`M * v == mul(M, v)`).
+/// Formation matrices of Prism v1.1.0 at one attenuation.
+struct PrismFormation {
+    /// Linear BT.709 to the inset basis.
+    let inset: simd_double3x3
+    /// Inverse of `inset`.
+    let outset: simd_double3x3
+    /// XYZ Y of the inset basis.
+    let yWeights: SIMD3<Double>
+    let boundaryToeMarginPercent: Double
+}
+
+/// Resolved 3x3 formation matrices for Prism v1.1.0: an inset per attenuation stop, plus the midpoint's
+/// precomputed outset, Y weights, and toe margin.
+/// All arrays are stored in row-major order (matching HLSL / authoring.js).
 struct PrismResolvedMatrices: Equatable, Sendable {
-    let insetRowMajor: [Double]
+    /// Inset at attenuation 0.
+    let insetLowRowMajor: [Double]
+    /// Inset at attenuation 0.5, the primaries as authored.
+    let insetMidRowMajor: [Double]
+    /// Inset at attenuation 1.
+    let insetHighRowMajor: [Double]
+
     let outsetRowMajor: [Double]
     let yWeights: [Double]
     let boundaryToeMarginPercent: Double
 
-    var insetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: insetRowMajor) }
-    var outsetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: outsetRowMajor) }
-    var yWeightsSIMD: SIMD3<Float> {
-        SIMD3<Float>(Float(yWeights[0]), Float(yWeights[1]), Float(yWeights[2]))
+    var insetRowMajor: [Double] { insetMidRowMajor }
+
+    /// Port of `ResolveAttenuationInset` + `CreateResolved`: eases quadratically from low to mid and
+    /// linearly from mid to high. Only stack-allocated SIMD math, because the live viewfinder rebuilds its
+    /// uniforms every frame.
+    func resolved(attenuation: Float) -> PrismFormation {
+        let b = Double(min(max(attenuation, 0), 1))
+        guard b != 0.5 else { return midpoint }
+
+        let mid = simd_double3x3(rowMajor: insetMidRowMajor)
+        let inset: simd_double3x3
+        if b < 0.5 {
+            let t = b * 2
+            inset = simd_linear_combination(1 - t * t, simd_double3x3(rowMajor: insetLowRowMajor), t * t, mid)
+        } else {
+            let t = (b - 0.5) * 2
+            inset = simd_linear_combination(1 - t, mid, t, simd_double3x3(rowMajor: insetHighRowMajor))
+        }
+        let determinant = inset.determinant
+        guard determinant.isFinite, abs(determinant) >= 1e-12 else { return midpoint }
+
+        let outset = inset.inverse
+        return PrismFormation(
+            inset: inset,
+            outset: outset,
+            yWeights: PrismPrimaryAuthoring.bt709Y * outset,
+            boundaryToeMarginPercent: PrismPrimaryAuthoring.boundaryToeMargin(inset)
+        )
     }
 
-    private static func makeSIMD(fromRowMajor m: [Double]) -> simd_float3x3 {
-        precondition(m.count == 9)
-        return simd_float3x3(
-            columns: (
-                SIMD3<Float>(Float(m[0]), Float(m[3]), Float(m[6])),
-                SIMD3<Float>(Float(m[1]), Float(m[4]), Float(m[7])),
-                SIMD3<Float>(Float(m[2]), Float(m[5]), Float(m[8]))
-            ))
+    func boundaryToeMarginPercent(attenuation: Float) -> Double {
+        resolved(attenuation: attenuation).boundaryToeMarginPercent
     }
+
+    private var midpoint: PrismFormation {
+        PrismFormation(
+            inset: simd_double3x3(rowMajor: insetMidRowMajor),
+            outset: simd_double3x3(rowMajor: outsetRowMajor),
+            yWeights: SIMD3(yWeights[0], yWeights[1], yWeights[2]),
+            boundaryToeMarginPercent: boundaryToeMarginPercent
+        )
+    }
+}
+
+extension simd_double3x3 {
+    /// Column-major matrix from 9 row-major entries, so `M * v` here and in Metal equals HLSL `mul(M, v)`.
+    fileprivate init(rowMajor m: [Double]) {
+        precondition(m.count == 9)
+        self.init(
+            SIMD3(m[0], m[3], m[6]),
+            SIMD3(m[1], m[4], m[7]),
+            SIMD3(m[2], m[5], m[8])
+        )
+    }
+}
+
+/// Row-major inset matrices read from a Prism Primary Tool export.
+struct PrismImportedPrimaries: Equatable, Sendable {
+    let mid: [Double]
+    /// Low and high come as a pair. Nil for a single matrix: `PrismPrimaryAuthoring` derives them from `mid`.
+    var low: [Double]?
+    var high: [Double]?
 }
 
 // MARK: - Flight-First Authoring
@@ -48,18 +112,27 @@ enum PrismPrimaryAuthoring {
 
     static let identity3: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
-    /// Exact Prism Default inset from prism_standalone.hlsl v1.0.0
+    /// XYZ Y row of `m709ToXYZ`.
+    fileprivate static let bt709Y = SIMD3(m709ToXYZ[3], m709ToXYZ[4], m709ToXYZ[5])
+
+    /// Exact Prism Default insets from prism_standalone.hlsl v1.1.0
     /// (Flight-First Oklab: gamut=bt709, strength=1, R=75%/6 deg, G=85%/-2 deg, B=78%/0 deg)
-    static let prismDefaultInset: [Double] = [
+    static let prismDefaultInsetLow: [Double] = [
+        0.973350552, 0.022717800, 0.003931648,
+        0.012119424, 0.975147125, 0.012733451,
+        0.006223085, 0.015837236, 0.977939679,
+    ]
+
+    static let prismDefaultInsetMid: [Double] = [
         0.7228705012322695, 0.21589735639532512, 0.061232142372405346,
         0.0853092564867603, 0.8165569898943256, 0.09813375361891409,
         0.06321717534815295, 0.1724800035633392, 0.7643028210885079,
     ]
 
-    private static let prismDefaultOutset: [Double] = [
-        1.432315985, -0.364346774, -0.067969211,
-        -0.139177176, 1.294197307, -0.155020130,
-        -0.087061946, -0.261925217, 1.348987163,
+    static let prismDefaultInsetHigh: [Double] = [
+        0.415864958, 0.408929830, 0.175205211,
+        0.248168346, 0.534817959, 0.217013696,
+        0.187437208, 0.305461026, 0.507101766,
     ]
 
     private struct Primaries {
@@ -98,21 +171,34 @@ enum PrismPrimaryAuthoring {
 
     /// Exact Prism Default matrices (closed form, no solver).
     private static let prismDefaultResolved: PrismResolvedMatrices = {
-        let inset = prismDefaultInset
-        let outset = inv3(inset) ?? prismDefaultOutset
-        let insetToXYZ = m3mul(m709ToXYZ, outset)
-        return PrismResolvedMatrices(
-            insetRowMajor: inset,
-            outsetRowMajor: outset,
-            yWeights: Array(insetToXYZ[3..<6]),
-            boundaryToeMarginPercent: boundaryToeMargin(inset)
-        )
+        guard
+            let resolved = makeResolved(
+                low: prismDefaultInsetLow, mid: prismDefaultInsetMid, high: prismDefaultInsetHigh)
+        else {
+            preconditionFailure("The Prism Default inset is invertible")
+        }
+        return resolved
     }()
+
+    /// Precomputes the midpoint's inverse data. Nil when `mid` is near-singular.
+    private static func makeResolved(low: [Double], mid: [Double], high: [Double]) -> PrismResolvedMatrices? {
+        guard let outset = inv3(mid) else { return nil }
+        return PrismResolvedMatrices(
+            insetLowRowMajor: low,
+            insetMidRowMajor: mid,
+            insetHighRowMajor: high,
+            outsetRowMajor: outset,
+            yWeights: Array(m3mul(m709ToXYZ, outset)[3..<6]),
+            boundaryToeMarginPercent: boundaryToeMargin(simd_double3x3(rowMajor: mid))
+        )
+    }
 
     private static func cacheKey(for flight: PrismFlightSettings) -> String {
         """
         \(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\
-        \(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")
+        \(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")|\
+        \(flight.importedInsetLowRowMajor?.description ?? "nil")|\
+        \(flight.importedInsetHighRowMajor?.description ?? "nil")
         """
     }
 
@@ -133,8 +219,8 @@ enum PrismPrimaryAuthoring {
         }.value
     }
 
-    /// Resolves `PrismFlightSettings` into exact inset, outset, and yWeights matrices.
-    /// May run the 6×6 Levenberg–Marquardt solver on a cache miss: prefer `cachedResolve(_:)` +
+    /// Resolves `PrismFlightSettings` into the inset triplet and its midpoint outset and yWeights.
+    /// May run the 6×6 Levenberg–Marquardt solver three times on a cache miss: prefer `cachedResolve(_:)` +
     /// a background task from UI code.
     static func resolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices {
         // Fast path for exact Prism Default
@@ -147,76 +233,104 @@ enum PrismPrimaryAuthoring {
             return cached
         }
 
-        let baseInset: [Double]
-        if let imported = flight.importedInsetRowMajor,
-            imported.count == 9,
-            imported.allSatisfy({ $0.isFinite }),
-            inv3(imported) != nil
-        {
-            baseInset = imported
-        } else {
-            baseInset = solveFlightInset(flight)
-        }
-
-        let inset = mat3Pow(baseInset, flight.strength)
-        guard let outset = inv3(inset) else {
+        let triplet = deriveAttenuationTriplet(flight)
+        guard let resolved = makeResolved(low: triplet.low, mid: triplet.mid, high: triplet.high) else {
             // Fallback safely to Prism Default if near-singular
-            return resolve(.prismDefault)
+            return prismDefaultResolved
         }
-
-        let insetToXYZ = m3mul(m709ToXYZ, outset)
-        let resolved = PrismResolvedMatrices(
-            insetRowMajor: inset,
-            outsetRowMajor: outset,
-            yWeights: Array(insetToXYZ[3..<6]),
-            boundaryToeMarginPercent: boundaryToeMargin(inset)
-        )
         solverCache.set(key, value: resolved)
         return resolved
     }
 
-    // MARK: - Matrix Import
-
-    /// Parses either 9 raw numbers OR a pasted `PRISM_INSET` / `PRISM_DEFAULT_INSET` block from
-    /// Prism Primary Tool's "Copy HLSL".
-    static func parseInsetMatrix(from text: String) -> [Double]? {
-        var source = text
-        // If full HLSL snippet pasted, focus on PRISM_DEFAULT_INSET or PRISM_INSET block first
-        let insetBlock = #"PRISM_(?:DEFAULT_)?INSET\b[\s\S]*?(?:#define|static|;|\))"#
-        if let range = text.range(of: insetBlock, options: .regularExpression) {
-            source = String(text[range])
-        }
-        let cleaned =
-            source
-            .replacingOccurrences(of: #"//[^\n]*"#, with: " ", options: .regularExpression)
-            .replacingOccurrences(of: #"[\\\[\]{}(),;]"#, with: " ", options: .regularExpression)
-        let tokens = cleaned.split(whereSeparator: { $0.isWhitespace })
-        var numbers: [Double] = []
-        for token in tokens {
-            let s = String(token)
-            let stripped = s.hasSuffix("f") || s.hasSuffix("F") ? String(s.dropLast()) : s
-            if let v = Double(stripped), v.isFinite {
-                numbers.append(v)
-                if numbers.count == 9 { break }
+    /// Port of `deriveBlowoutTriplet` in authoring.js: the insets at attenuation 0, 0.5, and 1.
+    private static func deriveAttenuationTriplet(
+        _ flight: PrismFlightSettings
+    ) -> (low: [Double], mid: [Double], high: [Double]) {
+        if let imported = validInset(flight.importedInsetRowMajor) {
+            let mid = mat3Pow(imported, flight.strength)
+            if let low = validInset(flight.importedInsetLowRowMajor),
+                let high = validInset(flight.importedInsetHighRowMajor)
+            {
+                return (mat3Pow(low, flight.strength), mid, mat3Pow(high, flight.strength))
             }
+            func power(_ exponent: Double) -> [Double] {
+                let matrix = mat3Pow(mid, exponent)
+                return abs(det3(matrix)) >= 1e-7 ? matrix : mid
+            }
+            return (power(0.45), mid, power(1.45))
         }
-        guard numbers.count == 9, abs(det3(numbers)) >= 1e-7, inv3(numbers) != nil else {
+
+        func solve(_ attenuate: (Double) -> Double) -> [Double] {
+            var target = flight
+            target.rAtten = attenuate(flight.rAtten)
+            target.gAtten = attenuate(flight.gAtten)
+            target.bAtten = attenuate(flight.bAtten)
+            return mat3Pow(solveFlightInset(target), flight.strength)
+        }
+        return (
+            low: solve { max(5, min($0, $0 * 0.45)) },
+            mid: solve { $0 },
+            high: solve { min(90, max($0, $0 + (90 - $0) * 0.65)) }
+        )
+    }
+
+    /// `matrix` if it has 9 finite entries and an inverse.
+    private static func validInset(_ matrix: [Double]?) -> [Double]? {
+        guard let matrix, matrix.count == 9, matrix.allSatisfy(\.isFinite), inv3(matrix) != nil else {
             return nil
         }
-        return numbers
+        return matrix
+    }
+
+    // MARK: - Matrix Import
+
+    /// Parses a Prism Primary Tool export ("Copy HLSL", `prism_standalone.hlsl`, or `prism.slang`), a single
+    /// `PRISM_DEFAULT_INSET` / `PRISM_INSET` block from older versions, or 9 raw row-major numbers.
+    static func parseImportedPrimaries(from text: String) -> PrismImportedPrimaries? {
+        let source = text.replacingOccurrences(of: #"//[^\n]*"#, with: " ", options: .regularExpression)
+
+        if let mid = insetMatrix(named: "PRISM_DEFAULT_INSET_MID", in: source) {
+            let low = insetMatrix(named: "PRISM_DEFAULT_INSET_LOW", in: source)
+            let high = insetMatrix(named: "PRISM_DEFAULT_INSET_HIGH", in: source)
+            // One without the other is a truncated paste. Deriving the missing one would change the look.
+            guard (low == nil) == (high == nil) else { return nil }
+            return PrismImportedPrimaries(mid: mid, low: low, high: high)
+        }
+        let single =
+            insetMatrix(named: "PRISM_DEFAULT_INSET", in: source)
+            ?? insetMatrix(named: "PRISM_INSET", in: source)
+            ?? invertibleMatrix(numbers(in: source))
+        return single.map { PrismImportedPrimaries(mid: $0) }
+    }
+
+    /// Reads `NAME float3x3(…)`, `NAME = float3x3(…)`, or `NAME = {…};`. Plain uses of `NAME` are skipped.
+    private static func insetMatrix(named name: String, in source: String) -> [Double]? {
+        let definition = #"\b\#(name)\s*=?\s*(?:float3x3\s*)?[({][^;)#]*"#
+        guard let range = source.range(of: definition, options: .regularExpression) else { return nil }
+        return invertibleMatrix(numbers(in: String(source[range])))
+    }
+
+    private static func numbers(in source: String) -> [Double] {
+        source
+            .split { $0.isWhitespace || #"\[]{}(),;"#.contains($0) }
+            .compactMap { token in
+                let isSuffixed = token.hasSuffix("f") || token.hasSuffix("F")
+                return Double(isSuffixed ? token.dropLast() : token)
+            }
+    }
+
+    private static func invertibleMatrix(_ numbers: [Double]) -> [Double]? {
+        guard let matrix = validInset(numbers), abs(det3(matrix)) >= 1e-7 else { return nil }
+        return matrix
     }
 
     // MARK: - Flight-First Oklab 6x6 Levenberg-Marquardt Solver (exact port of authoring.js)
 
     private static let offDiagonals = [1, 2, 3, 5, 6, 7]
-    private static let axisMixes: [[Double]] = [
-        [1, 0, 0], [0, 1, 0], [0, 0, 1],
-        [1, 1, 0], [0, 1, 1], [1, 0, 1],
-    ]
 
     private static func solveFlightInset(_ flight: PrismFlightSettings) -> [Double] {
         let toGamut = bt709ToGamut(flight.gamut)
-        guard let to709 = inv3(toGamut) else { return prismDefaultInset }
+        guard let to709 = inv3(toGamut) else { return prismDefaultInsetMid }
 
         let isNeutral =
             flight.rAtten == 0 && flight.rHue == 0
@@ -285,9 +399,9 @@ enum PrismPrimaryAuthoring {
             return EvalResult(inset: inset, residuals: residuals, cost: cost)
         }
 
-        var theta = project(offDiagonals.map { prismDefaultInset[$0] })
+        var theta = project(offDiagonals.map { prismDefaultInsetMid[$0] })
         guard var current = evaluate(theta) else {
-            return m3mul(prismDefaultInset, toGamut)
+            return m3mul(prismDefaultInsetMid, toGamut)
         }
 
         var damping = 0.001
@@ -410,15 +524,13 @@ enum PrismPrimaryAuthoring {
         return (r < 0 ? r + 360.0 : r) - 180.0
     }
 
-    private static func boundaryToeMargin(_ inset: [Double]) -> Double {
-        var minMargin = Double.infinity
-        for axis in axisMixes {
-            let w = m3v(inset, axis)
-            let lo = min(w[0], min(w[1], w[2]))
-            let hi = max(1e-12, max(w[0], max(w[1], w[2])))
-            minMargin = min(minMargin, lo / hi)
+    /// Smallest channel ratio, in percent, over the inset R, G, B, yellow, cyan, and magenta axes.
+    fileprivate static func boundaryToeMargin(_ inset: simd_double3x3) -> Double {
+        let (r, g, b) = inset.columns
+        func ratio(_ axis: SIMD3<Double>) -> Double {
+            axis.min() / max(axis.max(), 1e-12)
         }
-        return 100.0 * minMargin
+        return 100 * min(ratio(r), ratio(g), ratio(b), min(ratio(r + g), ratio(g + b), ratio(r + b)))
     }
 
     // MARK: - 3x3 & 6x6 Linear Algebra Helpers

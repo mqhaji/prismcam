@@ -11,7 +11,10 @@ struct CameraScreen: View {
     /// True while `CameraScreen` itself is on screen (between `onAppear` / `onDisappear`).
     @State private var isScreenVisible = false
 
-    @State private var showPrismSheet = false
+    /// True while the Prism dock replaces the shutter deck below the live viewfinder.
+    @State private var isEditingPrism = false
+    @State private var showExportSettings = false
+    @State private var showResetAllConfirmation = false
     @State private var showGallery = false
     @AppStorage("com.prismcam.showGrid") private var showGrid = true
     @State private var showHDRHighlights = false
@@ -73,7 +76,10 @@ struct CameraScreen: View {
             if oldValue.flight != newValue.flight {
                 scheduleResolve(newValue.flight)
             }
-            camera.updateCaptureMode(newValue.captureMode)
+            // Only real changes: a ruler drag must not queue work behind the capture session.
+            if oldValue.captureMode != newValue.captureMode {
+                camera.updateCaptureMode(newValue.captureMode)
+            }
         }
         // `.fullScreenCover` does not fire `onDisappear` on the presenter, so pause the 60fps
         // capture session + Metal viewfinder explicitly while the Gallery / RAW Lab is up.
@@ -92,11 +98,8 @@ struct CameraScreen: View {
                 camera.stop()
             }
         }
-        .sheet(isPresented: $showPrismSheet) {
-            PrismControlsSheet(settings: $settings, resolvedMatrices: resolvedMatrices)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        .sheet(isPresented: $showExportSettings) {
+            ExportOptionsSheet(settings: $settings)
         }
         .onChange(of: previewMode) { _, newMode in
             if newMode == .sdr {
@@ -225,88 +228,110 @@ struct CameraScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 4)
 
-            bottomControlDeck
-                .padding(.top, 10)
-                .padding(.bottom, 12)
+            // Both states share one fixed height, so the viewfinder never resizes or moves.
+            ZStack {
+                if isEditingPrism {
+                    PhotosStyleEditorDock(settings: $settings, resolvedMatrices: resolvedMatrices)
+                        .transition(.opacity)
+                } else {
+                    bottomControlDeck
+                        .transition(.opacity)
+                }
+            }
+            .frame(height: PhotosStyleEditorDock.height)
+        }
+    }
+
+    private func setEditingPrism(_ isEditing: Bool) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            isEditingPrism = isEditing
         }
     }
 
     // MARK: - Top Bar
 
+    /// The camera's quick controls, or just what Prism editing needs. Both have the same height.
     private var topBar: some View {
         HStack(spacing: 6) {
-            Button {
-                camera.cycleFlashMode()
-            } label: {
-                Image(systemName: flashIconName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(camera.flashMode == .off ? .white : .yellow)
-                    .topBarCircle()
+            if !isEditingPrism {
+                flashButton
+                captureSourceMenu
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Flash")
-            .accessibilityValue(flashModeName)
-
-            // Shows the format actually in use, which can differ from the choice if unsupported.
-            Menu {
-                Picker("Capture Source", selection: $settings.captureMode) {
-                    ForEach(RAWCaptureMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(camera.telemetry.isRAWActive ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                    Text(camera.telemetry.rawFormatLabel)
-                }
-                .foregroundStyle(.white)
-                .topBarPill()
-            }
-            .accessibilityLabel("Capture source")
-            .accessibilityValue(camera.telemetry.rawFormatLabel)
-
-            // Quick HDR / SDR check; the full set of preview modes is in the menu.
-            Button {
-                previewMode = (previewMode == .sdr) ? .hdr : .sdr
-            } label: {
-                Text(
-                    effectiveMode == .sdr
-                        ? "SDR \(sdrTransferLabel)"
-                        : String(format: "HDR +%.2f EV", settings.hdrPeakStops)
-                )
-                .foregroundStyle(effectiveMode == .sdr ? .white : .yellow)
-                .topBarPill()
-            }
-            .buttonStyle(.plain)
-            .disabled(isSDROnly)
-            .accessibilityLabel(effectiveMode == .sdr ? "SDR preview" : "HDR preview")
-
+            hdrSDRButton
             Spacer(minLength: 0)
-
-            Menu {
-                Picker("Preview", selection: previewModeBinding) {
-                    ForEach(PreviewDisplayMode.allCases) { mode in
-                        Text(mode.menuTitle).tag(mode)
-                    }
+            CameraMoreMenu(
+                settings: $settings,
+                previewMode: $previewMode,
+                showGrid: $showGrid,
+                showHDRHighlights: $showHDRHighlights,
+                showExportSettings: $showExportSettings,
+                showResetAllConfirmation: $showResetAllConfirmation
+            )
+            if isEditingPrism {
+                Button {
+                    setEditingPrism(false)
+                } label: {
+                    Text("Done")
+                        .foregroundStyle(.black)
+                        .topBarPill(fill: .yellow)
                 }
-                .pickerStyle(.inline)
-                .disabled(isSDROnly)
-
-                Section("Overlays") {
-                    Toggle("Grid", systemImage: "grid", isOn: $showGrid)
-                    Toggle("HDR Highlight Map", systemImage: "sun.max", isOn: $showHDRHighlights)
-                        .disabled(effectiveMode == .sdr)
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle((effectiveMode == .split || zebraActive) ? .yellow : .white)
-                    .topBarCircle()
+                .buttonStyle(.plain)
             }
-            .accessibilityLabel("View options")
         }
+    }
+
+    private var flashButton: some View {
+        Button {
+            camera.cycleFlashMode()
+        } label: {
+            Image(systemName: flashIconName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(camera.flashMode == .off ? .white : .yellow)
+                .topBarCircle()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Flash")
+        .accessibilityValue(flashModeName)
+    }
+
+    /// Shows the format actually in use, which can differ from the choice if unsupported.
+    private var captureSourceMenu: some View {
+        Menu {
+            Picker("Capture Source", selection: $settings.captureMode) {
+                ForEach(RAWCaptureMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(camera.telemetry.isRAWActive ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+                Text(camera.telemetry.rawFormatLabel)
+            }
+            .foregroundStyle(.white)
+            .topBarPill()
+        }
+        .accessibilityLabel("Capture source")
+        .accessibilityValue(camera.telemetry.rawFormatLabel)
+    }
+
+    /// Quick HDR / SDR check; the full set of preview modes is in the menu.
+    private var hdrSDRButton: some View {
+        Button {
+            previewMode = (previewMode == .sdr) ? .hdr : .sdr
+        } label: {
+            Text(
+                effectiveMode == .sdr
+                    ? "SDR \(sdrTransferLabel)"
+                    : String(format: "HDR +%.2f EV", settings.hdrPeakStops)
+            )
+            .foregroundStyle(effectiveMode == .sdr ? .white : .yellow)
+            .topBarPill()
+        }
+        .buttonStyle(.plain)
+        .disabled(isSDROnly)
+        .accessibilityLabel(effectiveMode == .sdr ? "SDR preview" : "HDR preview")
     }
 
     private var sdrTransferLabel: String {
@@ -332,24 +357,12 @@ struct CameraScreen: View {
 
     // MARK: - Preview Mode
 
-    /// Shows the effective mode (SDR when settings carry no HDR headroom) while storing the user's choice.
-    private var previewModeBinding: Binding<PreviewDisplayMode> {
-        Binding(
-            get: { effectiveMode },
-            set: { previewMode = $0 }
-        )
-    }
-
     private var effectiveMode: PreviewDisplayMode {
         previewMode.effective(for: settings)
     }
 
     private var isSDROnly: Bool {
         PreviewDisplayMode.isSDROnly(settings)
-    }
-
-    private var zebraActive: Bool {
-        effectiveMode != .sdr && showHDRHighlights
     }
 
     // MARK: - Captures
@@ -440,7 +453,7 @@ struct CameraScreen: View {
     }
 
     private var bottomControlDeck: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 18) {
             // Live exposure readout
             HStack(spacing: 14) {
                 Text("ISO \(Int(camera.telemetry.iso))")
@@ -458,6 +471,8 @@ struct CameraScreen: View {
                 Text("EV")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.7))
+                    // Same width as the value, so the slider's center lines up with the shutter.
+                    .frame(width: 40, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { Double(camera.exposureBiasEV) },
@@ -537,7 +552,7 @@ struct CameraScreen: View {
                             .stroke(Color.white, lineWidth: 4)
                             .frame(width: 74, height: 74)
                         Circle()
-                            .fill(camera.isCapturing ? Color.yellow : Color.white)
+                            .fill(Color.white)
                             .frame(width: camera.isCapturing ? 56 : 62, height: camera.isCapturing ? 56 : 62)
                             .animation(.easeOut(duration: 0.12), value: camera.isCapturing)
                         if camera.isProcessing {
@@ -546,15 +561,16 @@ struct CameraScreen: View {
                         }
                     }
                 }
-                .disabled(camera.isCapturing)
+                // Ignores taps during a capture without the gray tint `disabled` would add.
+                .allowsHitTesting(!camera.isCapturing)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Take photo")
 
                 Spacer()
 
-                // Prism Controls Sheet Button
+                // Swaps this deck for the Prism dock
                 Button {
-                    showPrismSheet = true
+                    setEditingPrism(true)
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: "slider.horizontal.3")
@@ -565,11 +581,23 @@ struct CameraScreen: View {
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
                     .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        if settings.hasVisualEdits {
+                            Circle()
+                                .fill(Color.yellow)
+                                .frame(width: 7, height: 7)
+                                .padding(5)
+                        }
+                    }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Prism")
+                .accessibilityValue(settings.hasVisualEdits ? "Modified" : "Default")
             }
             .padding(.horizontal, 28)
         }
+        // The deck has a fixed height: the largest text sizes would spill over the viewfinder.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     // MARK: - Overlays
@@ -716,27 +744,97 @@ struct CameraScreen: View {
     // MARK: - Permission
 
     private var permissionDeniedView: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "camera.fill")
-                .font(.system(size: 42))
-                .foregroundStyle(.yellow)
-            Text("Camera Access Required")
-                .font(.title3.bold())
-            Text(
-                "PrismCam needs camera access to capture pure RAW sensor data and process it through Prism tonemapping."
-            )
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 32)
+        ContentUnavailableView {
+            Label("Camera Access Required", systemImage: "camera.fill")
+        } description: {
+            Text("PrismCam uses the camera to capture RAW photos and preview them live through Prism.")
+        } actions: {
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
                 }
             }
             .buttonStyle(.borderedProminent)
-            .tint(.yellow)
             .foregroundStyle(.black)
+        }
+    }
+}
+
+// MARK: - More Menu
+
+/// View options, export settings, and resets. A separate view that depends only on bindings, so the
+/// camera's frequent exposure updates never rebuild the menu while it is open.
+private struct CameraMoreMenu: View {
+    @Binding var settings: PrismSettings
+    @Binding var previewMode: PreviewDisplayMode
+    @Binding var showGrid: Bool
+    @Binding var showHDRHighlights: Bool
+    @Binding var showExportSettings: Bool
+    @Binding var showResetAllConfirmation: Bool
+
+    private var effectiveMode: PreviewDisplayMode {
+        previewMode.effective(for: settings)
+    }
+
+    /// Shows the effective mode (SDR when settings carry no HDR headroom) while storing the user's choice.
+    private var previewModeBinding: Binding<PreviewDisplayMode> {
+        Binding(
+            get: { effectiveMode },
+            set: { previewMode = $0 }
+        )
+    }
+
+    private var isHighlighted: Bool {
+        effectiveMode == .split || (effectiveMode != .sdr && showHDRHighlights)
+    }
+
+    var body: some View {
+        Menu {
+            Picker("Preview", selection: previewModeBinding) {
+                ForEach(PreviewDisplayMode.allCases) { mode in
+                    Text(mode.menuTitle).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+            .disabled(PreviewDisplayMode.isSDROnly(settings))
+
+            Section("Overlays") {
+                Toggle("Grid", isOn: $showGrid)
+                Toggle("HDR Highlight Map", isOn: $showHDRHighlights)
+                    .disabled(effectiveMode == .sdr)
+            }
+
+            Section {
+                Button {
+                    showExportSettings = true
+                } label: {
+                    Label("Export Settings…", systemImage: "gearshape")
+                }
+
+                Menu {
+                    Button("Prism Recommended") { settings.resetVisualEdits(to: .prismRecommended) }
+                    Button("Neutral Grade") { settings.resetVisualEdits(to: .prismNeutralGrade) }
+                    Button("Reset All Settings…", role: .destructive) { showResetAllConfirmation = true }
+                        .disabled(settings == .prismRecommended)
+                } label: {
+                    Label("Reset Settings", systemImage: "arrow.counterclockwise")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(isHighlighted ? .yellow : .white)
+                .topBarCircle()
+        }
+        .tint(.white)
+        .accessibilityLabel("More")
+        .confirmationDialog(
+            "Reset all Prism, RAW, and export settings?",
+            isPresented: $showResetAllConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Reset All Settings", role: .destructive) { settings = .prismRecommended }
+            Button("Cancel", role: .cancel) {}
         }
     }
 }
@@ -753,12 +851,12 @@ extension View {
     }
 
     /// Compact text pill with a 44 pt tall touch target.
-    fileprivate func topBarPill() -> some View {
+    fileprivate func topBarPill(fill: Color = .white.opacity(0.12)) -> some View {
         font(.footnote.weight(.semibold).monospacedDigit())
             .lineLimit(1)
             .padding(.horizontal, 12)
             .frame(height: 34)
-            .background(Color.white.opacity(0.12), in: Capsule())
+            .background(fill, in: Capsule())
             .frame(height: 44)
             .contentShape(Rectangle())
     }

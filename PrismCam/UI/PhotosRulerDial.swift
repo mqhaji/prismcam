@@ -96,7 +96,7 @@ struct EditorRulerSpec {
             flight[keyPath: keyPath] = newValue
             // Editing an individual primary returns from an imported matrix to the Oklab solver.
             if clearsImport {
-                flight.importedInsetRowMajor = nil
+                flight.clearImport()
             }
             if flight != settings.flight {
                 settings.flight = flight
@@ -301,7 +301,7 @@ struct EditorDialButton: View, Equatable {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 ZStack {
                     Circle()
                         .fill(Color.white.opacity(isSelected ? 0.2 : 0.09))
@@ -332,10 +332,11 @@ struct EditorDialButton: View, Equatable {
                 Text(control.shortLabel)
                     .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? Color.yellow : Color.white.opacity(0.7))
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
                     .fixedSize()
             }
-            .frame(width: 58, height: 72)
+            .frame(width: 64, height: 76, alignment: .top)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
