@@ -1,8 +1,8 @@
 import SwiftUI
 
-public struct PrismControlsSheet: View {
-    @Binding public var settings: PrismSettings
-    public let resolvedMatrices: PrismResolvedMatrices
+struct PrismControlsSheet: View {
+    @Binding var settings: PrismSettings
+    let resolvedMatrices: PrismResolvedMatrices
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTab: ControlTab = .outputHDR
@@ -17,12 +17,7 @@ public struct PrismControlsSheet: View {
         var id: String { rawValue }
     }
 
-    public init(settings: Binding<PrismSettings>, resolvedMatrices: PrismResolvedMatrices) {
-        self._settings = settings
-        self.resolvedMatrices = resolvedMatrices
-    }
-
-    public var body: some View {
+    var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("Section", selection: $selectedTab) {
@@ -89,7 +84,12 @@ public struct PrismControlsSheet: View {
         } header: {
             Text("Restrained HDR Headroom")
         } footer: {
-            Text("Diffuse white stays anchored to SDR 1.0 (0.18 middle gray) so photos blend naturally with SDR UI instead of glowing like stock iPhone HDR. Only specular highlights extend smoothly up to this peak.")
+            Text(
+                """
+                Diffuse white stays anchored to SDR 1.0 (0.18 middle gray) so photos blend naturally with SDR UI \
+                instead of glowing like stock iPhone HDR. Only specular highlights extend smoothly up to this peak.
+                """
+            )
         }
 
         ExportOptionsSections(settings: $settings)
@@ -154,12 +154,12 @@ public struct PrismControlsSheet: View {
             }
 
             doubleSlider("Master Strength", value: $settings.flight.strength, range: 0...1.5, format: "%.2f")
-            doubleSlider("Red Attenuation", value: $settings.flight.rAtten, range: 0...95, format: "%.0f%%", clearImport: true)
-            doubleSlider("Red Hue Drift", value: $settings.flight.rHue, range: -25...25, format: "%+.1f°", clearImport: true)
-            doubleSlider("Green Attenuation", value: $settings.flight.gAtten, range: 0...95, format: "%.0f%%", clearImport: true)
-            doubleSlider("Green Hue Drift", value: $settings.flight.gHue, range: -25...25, format: "%+.1f°", clearImport: true)
-            doubleSlider("Blue Attenuation", value: $settings.flight.bAtten, range: 0...95, format: "%.0f%%", clearImport: true)
-            doubleSlider("Blue Hue Drift", value: $settings.flight.bHue, range: -25...25, format: "%+.1f°", clearImport: true)
+            attenuationSlider("Red Attenuation", value: $settings.flight.rAtten)
+            hueDriftSlider("Red Hue Drift", value: $settings.flight.rHue)
+            attenuationSlider("Green Attenuation", value: $settings.flight.gAtten)
+            hueDriftSlider("Green Hue Drift", value: $settings.flight.gHue)
+            attenuationSlider("Blue Attenuation", value: $settings.flight.bAtten)
+            hueDriftSlider("Blue Hue Drift", value: $settings.flight.bHue)
         }
 
         Section {
@@ -213,8 +213,11 @@ public struct PrismControlsSheet: View {
     }
 
     private func attenButton(_ title: String, r: Double, g: Double, b: Double) -> some View {
-        let active = settings.flight.importedInsetRowMajor == nil &&
-            settings.flight.rAtten == r && settings.flight.gAtten == g && settings.flight.bAtten == b
+        let active =
+            settings.flight.importedInsetRowMajor == nil
+            && settings.flight.rAtten == r
+            && settings.flight.gAtten == g
+            && settings.flight.bAtten == b
         return Button(title) {
             settings.flight.importedInsetRowMajor = nil
             settings.flight.rAtten = r
@@ -236,38 +239,14 @@ public struct PrismControlsSheet: View {
         Section {
             HStack(spacing: 10) {
                 Button("Prism Recommended") {
-                    let rec = PrismSettings.prismRecommended
-                    settings.contrastFunction = rec.contrastFunction
-                    settings.anchorIn = rec.anchorIn
-                    settings.anchorOut = rec.anchorOut
-                    settings.contrast = rec.contrast
-                    settings.deepShadowSlider = rec.deepShadowSlider
-                    settings.highlightDefinition = rec.highlightDefinition
-                    settings.shadowSoftness = rec.shadowSoftness
-                    settings.highlightIntensity = rec.highlightIntensity
-                    settings.shadowBrightness = rec.shadowBrightness
-                    settings.saturation = rec.saturation
-                    settings.highlightSaturation = rec.highlightSaturation
-                    settings.blowout = rec.blowout
+                    settings.applyToneCurve(of: .prismRecommended)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.yellow)
                 .foregroundStyle(.black)
 
                 Button("Neutral Grade") {
-                    let neu = PrismSettings.prismNeutralGrade
-                    settings.contrastFunction = neu.contrastFunction
-                    settings.anchorIn = neu.anchorIn
-                    settings.anchorOut = neu.anchorOut
-                    settings.contrast = neu.contrast
-                    settings.deepShadowSlider = neu.deepShadowSlider
-                    settings.highlightDefinition = neu.highlightDefinition
-                    settings.shadowSoftness = neu.shadowSoftness
-                    settings.highlightIntensity = neu.highlightIntensity
-                    settings.shadowBrightness = neu.shadowBrightness
-                    settings.saturation = neu.saturation
-                    settings.highlightSaturation = neu.highlightSaturation
-                    settings.blowout = neu.blowout
+                    settings.applyToneCurve(of: .prismNeutralGrade)
                 }
                 .buttonStyle(.bordered)
             }
@@ -283,7 +262,12 @@ public struct PrismControlsSheet: View {
                 }
             }
             if settings.shoulderMode == .cInfinityRolloff {
-                floatSlider("Compression Strength", value: $settings.compressionStrength, range: 1.0...10.0, format: "%.2f")
+                floatSlider(
+                    "Compression Strength",
+                    value: $settings.compressionStrength,
+                    range: 1.0...10.0,
+                    format: "%.2f"
+                )
             }
             floatSlider("White Clip", value: $settings.whiteClip, range: 4.0...200.0, format: "%.0f")
         }
@@ -328,7 +312,12 @@ public struct PrismControlsSheet: View {
         } header: {
             Text("Linear Demosaic (Zero Apple Tone Curve)")
         } footer: {
-            Text("Apple's global tone boost, local tone mapping, gamut mapping, sharpening, and local contrast are always locked to 0 so Prism receives clean linear sensor light.")
+            Text(
+                """
+                Apple's global tone boost, local tone mapping, gamut mapping, sharpening, and local contrast \
+                are always locked to 0 so Prism receives clean linear sensor light.
+                """
+            )
         }
 
         Section("White Balance Trim (Relative to As-Shot)") {
@@ -339,7 +328,12 @@ public struct PrismControlsSheet: View {
 
     // MARK: - Slider Helpers
 
-    private func floatSlider(_ title: String, value: Binding<Float>, range: ClosedRange<Float>, format: String) -> some View {
+    private func floatSlider(
+        _ title: String,
+        value: Binding<Float>,
+        range: ClosedRange<Float>,
+        format: String
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(title).font(.subheadline)
@@ -359,7 +353,21 @@ public struct PrismControlsSheet: View {
         }
     }
 
-    private func doubleSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String, clearImport: Bool = false) -> some View {
+    private func attenuationSlider(_ title: String, value: Binding<Double>) -> some View {
+        doubleSlider(title, value: value, range: 0...95, format: "%.0f%%", clearImport: true)
+    }
+
+    private func hueDriftSlider(_ title: String, value: Binding<Double>) -> some View {
+        doubleSlider(title, value: value, range: -25...25, format: "%+.1f°", clearImport: true)
+    }
+
+    private func doubleSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        format: String,
+        clearImport: Bool = false
+    ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(title).font(.subheadline)

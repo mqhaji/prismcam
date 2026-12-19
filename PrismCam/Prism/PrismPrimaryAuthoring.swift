@@ -5,64 +5,61 @@
 import Foundation
 import simd
 
+// MARK: - Resolved Matrices
+
 /// Resolved 3x3 formation matrices for Prism v1.0.0.
 /// All arrays are stored in row-major order (matching HLSL / authoring.js),
 /// and converted to column-major `simd_float3x3` for Metal (`M * v == mul(M, v)`).
-public struct PrismResolvedMatrices: Equatable, Sendable {
-    public let insetRowMajor: [Double]
-    public let outsetRowMajor: [Double]
-    public let insetToXYZRowMajor: [Double]
-    public let yWeights: [Double]
-    public let boundaryToeMarginPercent: Double
+struct PrismResolvedMatrices: Equatable, Sendable {
+    let insetRowMajor: [Double]
+    let outsetRowMajor: [Double]
+    let yWeights: [Double]
+    let boundaryToeMarginPercent: Double
 
-    public var insetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: insetRowMajor) }
-    public var outsetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: outsetRowMajor) }
-    public var insetToXYZSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: insetToXYZRowMajor) }
-    public var yWeightsSIMD: SIMD3<Float> {
+    var insetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: insetRowMajor) }
+    var outsetSIMD: simd_float3x3 { Self.makeSIMD(fromRowMajor: outsetRowMajor) }
+    var yWeightsSIMD: SIMD3<Float> {
         SIMD3<Float>(Float(yWeights[0]), Float(yWeights[1]), Float(yWeights[2]))
     }
 
-    public static func makeSIMD(fromRowMajor m: [Double]) -> simd_float3x3 {
+    private static func makeSIMD(fromRowMajor m: [Double]) -> simd_float3x3 {
         precondition(m.count == 9)
-        return simd_float3x3(columns: (
-            SIMD3<Float>(Float(m[0]), Float(m[3]), Float(m[6])),
-            SIMD3<Float>(Float(m[1]), Float(m[4]), Float(m[7])),
-            SIMD3<Float>(Float(m[2]), Float(m[5]), Float(m[8]))
-        ))
+        return simd_float3x3(
+            columns: (
+                SIMD3<Float>(Float(m[0]), Float(m[3]), Float(m[6])),
+                SIMD3<Float>(Float(m[1]), Float(m[4]), Float(m[7])),
+                SIMD3<Float>(Float(m[2]), Float(m[5]), Float(m[8]))
+            ))
     }
 }
 
+// MARK: - Flight-First Authoring
+
 /// Faithful Swift port of Prism Primary Tool's Flight-First Oklab solver (`authoring.js`).
-public enum PrismPrimaryAuthoring {
+enum PrismPrimaryAuthoring {
 
     // MARK: - Reference Constants (exact match to authoring.js & prism_standalone.hlsl)
 
-    public static let m709ToXYZ: [Double] = [
+    private static let m709ToXYZ: [Double] = [
         0.4123907993, 0.3575843394, 0.1804807884,
         0.2126390059, 0.7151686788, 0.0721923154,
-        0.0193308187, 0.1191947798, 0.9505321522
+        0.0193308187, 0.1191947798, 0.9505321522,
     ]
 
-    public static let identity3: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    static let identity3: [Double] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
     /// Exact Prism Default inset from prism_standalone.hlsl v1.0.0
     /// (Flight-First Oklab: gamut=bt709, strength=1, R=75%/6 deg, G=85%/-2 deg, B=78%/0 deg)
-    public static let prismDefaultInset: [Double] = [
+    static let prismDefaultInset: [Double] = [
         0.7228705012322695, 0.21589735639532512, 0.061232142372405346,
-        0.0853092564867603, 0.8165569898943256,  0.09813375361891409,
-        0.06321717534815295, 0.1724800035633392, 0.7643028210885079
+        0.0853092564867603, 0.8165569898943256, 0.09813375361891409,
+        0.06321717534815295, 0.1724800035633392, 0.7643028210885079,
     ]
 
-    public static let prismDefaultOutset: [Double] = [
-         1.432315985, -0.364346774, -0.067969211,
-        -0.139177176,  1.294197307, -0.155020130,
-        -0.087061946, -0.261925217,  1.348987163
-    ]
-
-    public static let prismDefaultInsetToXYZ: [Double] = [
-         0.525193347,  0.265258962,  0.160003619,
-         0.198745886,  0.829186054, -0.027931941,
-        -0.071656531, -0.101749899,  1.262464180
+    private static let prismDefaultOutset: [Double] = [
+        1.432315985, -0.364346774, -0.067969211,
+        -0.139177176, 1.294197307, -0.155020130,
+        -0.087061946, -0.261925217, 1.348987163,
     ]
 
     private struct Primaries {
@@ -72,7 +69,6 @@ public enum PrismPrimaryAuthoring {
         let w: (Double, Double)
     }
 
-    private static let p709 = Primaries(r: (0.640, 0.330), g: (0.300, 0.600), b: (0.150, 0.060), w: (0.3127, 0.3290))
     private static let pP3 = Primaries(r: (0.680, 0.320), g: (0.265, 0.690), b: (0.150, 0.060), w: (0.3127, 0.3290))
     private static let p2020 = Primaries(r: (0.708, 0.292), g: (0.170, 0.797), b: (0.131, 0.046), w: (0.3127, 0.3290))
 
@@ -98,7 +94,7 @@ public enum PrismPrimaryAuthoring {
 
     private static let solverCache = SolverCache()
 
-    // MARK: - Public API
+    // MARK: - Resolving
 
     /// Exact Prism Default matrices (closed form, no solver).
     private static let prismDefaultResolved: PrismResolvedMatrices = {
@@ -108,20 +104,22 @@ public enum PrismPrimaryAuthoring {
         return PrismResolvedMatrices(
             insetRowMajor: inset,
             outsetRowMajor: outset,
-            insetToXYZRowMajor: insetToXYZ,
             yWeights: Array(insetToXYZ[3..<6]),
             boundaryToeMarginPercent: boundaryToeMargin(inset)
         )
     }()
 
     private static func cacheKey(for flight: PrismFlightSettings) -> String {
-        "\(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")"
+        """
+        \(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\
+        \(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")
+        """
     }
 
     /// Returns the matrices only when they are available without running the Oklab LM solver
     /// (exact Prism Default or a solver-cache hit). Cheap enough for the main thread; on `nil`,
     /// call `resolve(_:)` off the main thread.
-    public static func cachedResolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices? {
+    static func cachedResolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices? {
         if flight == .prismDefault {
             return prismDefaultResolved
         }
@@ -129,16 +127,16 @@ public enum PrismPrimaryAuthoring {
     }
 
     /// Runs `resolve(_:)` on a detached background task so a solver cache miss never blocks the caller's actor.
-    public static func resolveInBackground(_ flight: PrismFlightSettings) async -> PrismResolvedMatrices {
+    static func resolveInBackground(_ flight: PrismFlightSettings) async -> PrismResolvedMatrices {
         await Task.detached(priority: .userInitiated) {
             resolve(flight)
         }.value
     }
 
-    /// Resolves `PrismFlightSettings` into exact inset, outset, insetToXYZ, and yWeights matrices.
+    /// Resolves `PrismFlightSettings` into exact inset, outset, and yWeights matrices.
     /// May run the 6×6 Levenberg–Marquardt solver on a cache miss: prefer `cachedResolve(_:)` +
     /// a background task from UI code.
-    public static func resolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices {
+    static func resolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices {
         // Fast path for exact Prism Default
         if flight == .prismDefault {
             return prismDefaultResolved
@@ -151,9 +149,10 @@ public enum PrismPrimaryAuthoring {
 
         let baseInset: [Double]
         if let imported = flight.importedInsetRowMajor,
-           imported.count == 9,
-           imported.allSatisfy({ $0.isFinite }),
-           let _ = inv3(imported) {
+            imported.count == 9,
+            imported.allSatisfy({ $0.isFinite }),
+            inv3(imported) != nil
+        {
             baseInset = imported
         } else {
             baseInset = solveFlightInset(flight)
@@ -169,7 +168,6 @@ public enum PrismPrimaryAuthoring {
         let resolved = PrismResolvedMatrices(
             insetRowMajor: inset,
             outsetRowMajor: outset,
-            insetToXYZRowMajor: insetToXYZ,
             yWeights: Array(insetToXYZ[3..<6]),
             boundaryToeMarginPercent: boundaryToeMargin(inset)
         )
@@ -177,14 +175,19 @@ public enum PrismPrimaryAuthoring {
         return resolved
     }
 
-    /// Parses either 9 raw numbers OR a pasted `PRISM_INSET` / `PRISM_DEFAULT_INSET` block from Prism Primary Tool's "Copy HLSL".
-    public static func parseInsetMatrix(from text: String) -> [Double]? {
+    // MARK: - Matrix Import
+
+    /// Parses either 9 raw numbers OR a pasted `PRISM_INSET` / `PRISM_DEFAULT_INSET` block from
+    /// Prism Primary Tool's "Copy HLSL".
+    static func parseInsetMatrix(from text: String) -> [Double]? {
         var source = text
         // If full HLSL snippet pasted, focus on PRISM_DEFAULT_INSET or PRISM_INSET block first
-        if let range = text.range(of: #"PRISM_(?:DEFAULT_)?INSET\b[\s\S]*?(?:#define|static|;|\))"#, options: .regularExpression) {
+        let insetBlock = #"PRISM_(?:DEFAULT_)?INSET\b[\s\S]*?(?:#define|static|;|\))"#
+        if let range = text.range(of: insetBlock, options: .regularExpression) {
             source = String(text[range])
         }
-        let cleaned = source
+        let cleaned =
+            source
             .replacingOccurrences(of: #"//[^\n]*"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"[\\\[\]{}(),;]"#, with: " ", options: .regularExpression)
         let tokens = cleaned.split(whereSeparator: { $0.isWhitespace })
@@ -208,34 +211,36 @@ public enum PrismPrimaryAuthoring {
     private static let offDiagonals = [1, 2, 3, 5, 6, 7]
     private static let axisMixes: [[Double]] = [
         [1, 0, 0], [0, 1, 0], [0, 0, 1],
-        [1, 1, 0], [0, 1, 1], [1, 0, 1]
+        [1, 1, 0], [0, 1, 1], [1, 0, 1],
     ]
 
     private static func solveFlightInset(_ flight: PrismFlightSettings) -> [Double] {
         let toGamut = bt709ToGamut(flight.gamut)
         guard let to709 = inv3(toGamut) else { return prismDefaultInset }
 
-        if flight.rAtten == 0 && flight.rHue == 0 &&
-           flight.gAtten == 0 && flight.gHue == 0 &&
-           flight.bAtten == 0 && flight.bHue == 0 {
-            return toGamut
-        }
+        let isNeutral =
+            flight.rAtten == 0 && flight.rHue == 0
+            && flight.gAtten == 0 && flight.gHue == 0
+            && flight.bAtten == 0 && flight.bHue == 0
+        if isNeutral { return toGamut }
 
         let axes709: [[Double]] = [
             m3v(to709, [1, 0, 0]),
             m3v(to709, [0, 1, 0]),
-            m3v(to709, [0, 0, 1])
+            m3v(to709, [0, 0, 1]),
         ]
         let targets: [(atten: Double, hue: Double)] = [
             (flight.rAtten, flight.rHue),
             (flight.gAtten, flight.gHue),
-            (flight.bAtten, flight.bHue)
+            (flight.bAtten, flight.bHue),
         ]
 
         func formMatrix(_ t: [Double]) -> [Double] {
-            [1 - t[0] - t[1], t[0], t[1],
-             t[2], 1 - t[2] - t[3], t[3],
-             t[4], t[5], 1 - t[4] - t[5]]
+            [
+                1 - t[0] - t[1], t[0], t[1],
+                t[2], 1 - t[2] - t[3], t[3],
+                t[4], t[5], 1 - t[4] - t[5],
+            ]
         }
 
         func project(_ t: [Double]) -> [Double] {
@@ -259,8 +264,9 @@ public enum PrismPrimaryAuthoring {
         func evaluate(_ theta: [Double]) -> EvalResult? {
             let formation = formMatrix(theta)
             guard formation.allSatisfy({ $0.isFinite && $0 >= -1e-9 }),
-                  det3(formation) >= 1e-4,
-                  let invFormation = inv3(formation) else {
+                det3(formation) >= 1e-4,
+                let invFormation = inv3(formation)
+            else {
                 return nil
             }
             let inset = m3mul(formation, toGamut)
@@ -348,7 +354,9 @@ public enum PrismPrimaryAuthoring {
     }
 
     private static func reinhardShoulderRef(_ x: Double) -> Double {
-        let peak = 1.0, anchor = 0.18, clip = 100.0
+        let peak = 1.0
+        let anchor = 0.18
+        let clip = 100.0
         let mag = abs(x)
         if mag <= anchor { return x }
         if mag >= clip { return (x < 0 ? -1.0 : 1.0) * peak }
@@ -376,12 +384,12 @@ public enum PrismPrimaryAuthoring {
         let m1: [Double] = [
             0.4122214708, 0.5363325363, 0.0514459929,
             0.2119034982, 0.6806995451, 0.1073969566,
-            0.0883024619, 0.2817188376, 0.6299787005
+            0.0883024619, 0.2817188376, 0.6299787005,
         ]
         let m2: [Double] = [
-            0.2104542553,  0.7936177850, -0.0040720468,
-            1.9779984951, -2.4285922050,  0.4505937099,
-            0.0259040371,  0.7827717662, -0.8086757660
+            0.2104542553, 0.7936177850, -0.0040720468,
+            1.9779984951, -2.4285922050, 0.4505937099,
+            0.0259040371, 0.7827717662, -0.8086757660,
         ]
         let lms = m3v(m1, rgb).map { cbrt($0) }
         return m3v(m2, lms)
@@ -431,7 +439,7 @@ public enum PrismPrimaryAuthoring {
         return [
             r[0] * s[0], g[0] * s[1], b[0] * s[2],
             r[1] * s[0], g[1] * s[1], b[1] * s[2],
-            r[2] * s[0], g[2] * s[1], b[2] * s[2]
+            r[2] * s[0], g[2] * s[1], b[2] * s[2],
         ]
     }
 
@@ -447,15 +455,15 @@ public enum PrismPrimaryAuthoring {
         }
     }
 
-    public static func m3v(_ m: [Double], _ v: [Double]) -> [Double] {
+    static func m3v(_ m: [Double], _ v: [Double]) -> [Double] {
         [
             m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
             m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
-            m[6] * v[0] + m[7] * v[1] + m[8] * v[2]
+            m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
         ]
     }
 
-    public static func m3mul(_ a: [Double], _ b: [Double]) -> [Double] {
+    static func m3mul(_ a: [Double], _ b: [Double]) -> [Double] {
         var out = [Double](repeating: 0, count: 9)
         for r in 0..<3 {
             for c in 0..<3 {
@@ -469,50 +477,55 @@ public enum PrismPrimaryAuthoring {
         return out
     }
 
-    public static func det3(_ m: [Double]) -> Double {
+    private static func det3(_ m: [Double]) -> Double {
         m[0] * (m[4] * m[8] - m[5] * m[7])
-        - m[1] * (m[3] * m[8] - m[5] * m[6])
-        + m[2] * (m[3] * m[7] - m[4] * m[6])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
     }
 
-    public static func inv3(_ m: [Double]) -> [Double]? {
+    private static func inv3(_ m: [Double]) -> [Double]? {
         let (a, b, c, d, e, f, g, h, i) = (m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8])
-        let A = e * i - f * h
-        let B = c * h - b * i
-        let C = b * f - c * e
-        let D = f * g - d * i
-        let E = a * i - c * g
-        let F = c * d - a * f
-        let G = d * h - e * g
-        let H = b * g - a * h
-        let I = a * e - b * d
-        let det = a * A + b * D + c * G
+        // Adjugate entries, row-major.
+        let adj0 = e * i - f * h
+        let adj1 = c * h - b * i
+        let adj2 = b * f - c * e
+        let adj3 = f * g - d * i
+        let adj4 = a * i - c * g
+        let adj5 = c * d - a * f
+        let adj6 = d * h - e * g
+        let adj7 = b * g - a * h
+        let adj8 = a * e - b * d
+        let det = a * adj0 + b * adj3 + c * adj6
         guard det.isFinite, abs(det) >= 1e-12 else { return nil }
-        return [A / det, B / det, C / det, D / det, E / det, F / det, G / det, H / det, I / det]
+        return [
+            adj0 / det, adj1 / det, adj2 / det,
+            adj3 / det, adj4 / det, adj5 / det,
+            adj6 / det, adj7 / det, adj8 / det,
+        ]
     }
 
     private static func maxAbs(_ m: [Double]) -> Double {
         m.reduce(0.0) { max($0, abs($1)) }
     }
 
-    private static func mat3Exp(_ A: [Double]) -> [Double]? {
-        let magnitude = maxAbs(A)
+    private static func mat3Exp(_ matrix: [Double]) -> [Double]? {
+        let magnitude = maxAbs(matrix)
         guard magnitude.isFinite else { return nil }
         let s = max(0, Int(ceil(log2(max(magnitude, 1e-12)) + log2(6.0))))
         let scale = pow(2.0, Double(-s))
-        let B = A.map { $0 * scale }
+        let scaled = matrix.map { $0 * scale }
         var sum = identity3
         var term = identity3
         for k in 1...12 {
-            term = m3mul(term, B).map { $0 / Double(k) }
+            term = m3mul(term, scaled).map { $0 / Double(k) }
             for idx in 0..<9 { sum[idx] += term[idx] }
         }
         for _ in 0..<s { sum = m3mul(sum, sum) }
         return sum.allSatisfy({ $0.isFinite }) ? sum : nil
     }
 
-    private static func mat3Log(_ M: [Double]) -> [Double]? {
-        var root = M
+    private static func mat3Log(_ matrix: [Double]) -> [Double]? {
+        var root = matrix
         var s = 0
         func distance(_ m: [Double]) -> Double {
             maxAbs((0..<9).map { m[$0] - identity3[$0] })
@@ -548,16 +561,17 @@ public enum PrismPrimaryAuthoring {
         return sum.map { $0 * scale }
     }
 
-    private static func mat3Pow(_ M: [Double], _ t: Double) -> [Double] {
+    private static func mat3Pow(_ matrix: [Double], _ t: Double) -> [Double] {
         if t == 0.0 { return identity3 }
-        if t == 1.0 { return M }
-        if let logM = mat3Log(M),
-           let res = mat3Exp(logM.map { $0 * t }),
-           res.allSatisfy({ $0.isFinite }) {
+        if t == 1.0 { return matrix }
+        if let logMatrix = mat3Log(matrix),
+            let res = mat3Exp(logMatrix.map { $0 * t }),
+            res.allSatisfy({ $0.isFinite })
+        {
             return res
         }
-        let linear = (0..<9).map { identity3[$0] + t * (M[$0] - identity3[$0]) }
-        return (linear.allSatisfy({ $0.isFinite }) && abs(det3(linear)) >= 1e-7) ? linear : M
+        let linear = (0..<9).map { identity3[$0] + t * (matrix[$0] - identity3[$0]) }
+        return (linear.allSatisfy({ $0.isFinite }) && abs(det3(linear)) >= 1e-7) ? linear : matrix
     }
 
     private static func solve6(_ matrix: [[Double]], _ rhs: [Double]) -> [Double]? {

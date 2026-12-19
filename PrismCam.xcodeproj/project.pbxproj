@@ -18,7 +18,7 @@
 		B00100010001000100000008 /* PhotoExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000008 /* PhotoExporter.swift */; };
 		B00100010001000100000009 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000009 /* CameraManager.swift */; };
 		B00100010001000100000010 /* EDRViewfinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000010 /* EDRViewfinderView.swift */; };
-		B00100010001000100000011 /* GalleryStripModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000011 /* GalleryStripModel.swift */; };
+		B00100010001000100000011 /* GalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000011 /* GalleryStore.swift */; };
 		B00100010001000100000012 /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000012 /* CameraScreen.swift */; };
 		B00100010001000100000013 /* PrismControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000013 /* PrismControlsSheet.swift */; };
 		B00100010001000100000014 /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000014 /* DevelopView.swift */; };
@@ -26,6 +26,7 @@
 		B00100010001000100000026 /* PhotoZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000026 /* PhotoZoom.swift */; };
 		B00100010001000100000022 /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000022 /* GalleryView.swift */; };
 		B00100010001000100000023 /* PhotosStyleEditorDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000023 /* PhotosStyleEditorDock.swift */; };
+		B00100010001000100000027 /* PhotosRulerDial.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000027 /* PhotosRulerDial.swift */; };
 		B00100010001000100000025 /* ExportOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000025 /* ExportOptionsSheet.swift */; };
 		B00100010001000100000015 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000015 /* Assets.xcassets */; };
 		B00100010001000100000020 /* PrismMathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000020 /* PrismMathTests.swift */; };
@@ -53,7 +54,7 @@
 		F00100010001000100000008 /* PhotoExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoExporter.swift; sourceTree = "<group>"; };
 		F00100010001000100000009 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
 		F00100010001000100000010 /* EDRViewfinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDRViewfinderView.swift; sourceTree = "<group>"; };
-		F00100010001000100000011 /* GalleryStripModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStripModel.swift; sourceTree = "<group>"; };
+		F00100010001000100000011 /* GalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStore.swift; sourceTree = "<group>"; };
 		F00100010001000100000012 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
 		F00100010001000100000013 /* PrismControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismControlsSheet.swift; sourceTree = "<group>"; };
 		F00100010001000100000014 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
@@ -61,6 +62,7 @@
 		F00100010001000100000026 /* PhotoZoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoZoom.swift; sourceTree = "<group>"; };
 		F00100010001000100000022 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
 		F00100010001000100000023 /* PhotosStyleEditorDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosStyleEditorDock.swift; sourceTree = "<group>"; };
+		F00100010001000100000027 /* PhotosRulerDial.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosRulerDial.swift; sourceTree = "<group>"; };
 		F00100010001000100000025 /* ExportOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptionsSheet.swift; sourceTree = "<group>"; };
 		F00100010001000100000015 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F00100010001000100000016 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -144,7 +146,7 @@
 		G00100010001000100000006 /* UI */ = {
 			isa = PBXGroup;
 			children = (
-				F00100010001000100000011 /* GalleryStripModel.swift */,
+				F00100010001000100000011 /* GalleryStore.swift */,
 				F00100010001000100000012 /* CameraScreen.swift */,
 				F00100010001000100000013 /* PrismControlsSheet.swift */,
 				F00100010001000100000014 /* DevelopView.swift */,
@@ -152,6 +154,7 @@
 				F00100010001000100000026 /* PhotoZoom.swift */,
 				F00100010001000100000022 /* GalleryView.swift */,
 				F00100010001000100000023 /* PhotosStyleEditorDock.swift */,
+				F00100010001000100000027 /* PhotosRulerDial.swift */,
 				F00100010001000100000025 /* ExportOptionsSheet.swift */,
 			);
 			path = UI;
@@ -284,7 +287,7 @@
 				B00100010001000100000008 /* PhotoExporter.swift in Sources */,
 				B00100010001000100000009 /* CameraManager.swift in Sources */,
 				B00100010001000100000010 /* EDRViewfinderView.swift in Sources */,
-				B00100010001000100000011 /* GalleryStripModel.swift in Sources */,
+				B00100010001000100000011 /* GalleryStore.swift in Sources */,
 				B00100010001000100000012 /* CameraScreen.swift in Sources */,
 				B00100010001000100000013 /* PrismControlsSheet.swift in Sources */,
 				B00100010001000100000014 /* DevelopView.swift in Sources */,
@@ -292,6 +295,7 @@
 				B00100010001000100000026 /* PhotoZoom.swift in Sources */,
 				B00100010001000100000022 /* GalleryView.swift in Sources */,
 				B00100010001000100000023 /* PhotosStyleEditorDock.swift in Sources */,
+				B00100010001000100000027 /* PhotosRulerDial.swift in Sources */,
 				B00100010001000100000025 /* ExportOptionsSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

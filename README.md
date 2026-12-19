@@ -8,6 +8,17 @@ Native iOS RAW/HDR camera app built around pure scene-linear RAW processing and 
 - **Hardware:** iPhone 13 Pro or newer
 - **Toolchain:** Xcode 27+
 
+## Development
+
+```bash
+make format  # format Swift sources in place
+make lint    # check formatting and style; any finding fails
+make build   # unsigned compile check for a device
+make test    # unit tests on the iPhone 13 Pro simulator
+```
+
+Coding conventions are in [AGENTS.md](AGENTS.md).
+
 ## Credits & Upstream
 
 - **Prism Tone Mapping** was created by **Jon ([OopyDoopy](https://github.com/OopyDoopy))** — upstream repository: [OopyDoopy/Prism-Primary-Tool](https://github.com/OopyDoopy/Prism-Primary-Tool) (MIT License).

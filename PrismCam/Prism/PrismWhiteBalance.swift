@@ -4,25 +4,25 @@ import simd
 /// GPU before exposure and Prism. The RAW itself always stays demosaiced at its as-shot white balance.
 ///
 /// Uses only stack-allocated SIMD math, because the live viewfinder rebuilds its uniforms every frame.
-public enum PrismWhiteBalance {
+enum PrismWhiteBalance {
     /// CCT of D65, the white of scene-linear BT.709.
-    static let d65Kelvin = 6504.0
-    static let kelvinLimits = 2000.0...20000.0
+    private static let d65Kelvin = 6504.0
+    private static let kelvinLimits = 2000.0...20000.0
     /// CIE 1960 UCS distance from the Planckian locus per tint unit.
-    static let duvPerTintUnit = 0.0005
+    private static let duvPerTintUnit = 0.0005
 
     private static let d65xy = SIMD2<Double>(0.3127, 0.3290)
 
     private static let bradford = simd_double3x3(rows: [
-        SIMD3<Double>( 0.8951,  0.2664, -0.1614),
-        SIMD3<Double>(-0.7502,  1.7135,  0.0367),
-        SIMD3<Double>( 0.0389, -0.0685,  1.0296)
+        SIMD3<Double>(0.8951, 0.2664, -0.1614),
+        SIMD3<Double>(-0.7502, 1.7135, 0.0367),
+        SIMD3<Double>(0.0389, -0.0685, 1.0296),
     ])
 
     private static let bt709ToXYZ = simd_double3x3(rows: [
         SIMD3<Double>(0.4123907993, 0.3575843394, 0.1804807884),
         SIMD3<Double>(0.2126390059, 0.7151686788, 0.0721923154),
-        SIMD3<Double>(0.0193308187, 0.1191947798, 0.9505321522)
+        SIMD3<Double>(0.0193308187, 0.1191947798, 0.9505321522),
     ])
 
     private static let bt709ToLMS = bradford * bt709ToXYZ
@@ -35,7 +35,7 @@ public enum PrismWhiteBalance {
     /// - Parameters:
     ///   - tempOffset: Kelvin. Positive assumes a bluer illuminant, so the image gets warmer.
     ///   - tintOffset: Tint units. Positive assumes a greener illuminant, so the image shifts to magenta.
-    public static func adaptationMatrix(tempOffset: Float, tintOffset: Float) -> simd_float3x3 {
+    static func adaptationMatrix(tempOffset: Float, tintOffset: Float) -> simd_float3x3 {
         guard tempOffset != 0 || tintOffset != 0 else { return matrix_identity_float3x3 }
 
         let kelvin = min(max(d65Kelvin + Double(tempOffset), kelvinLimits.lowerBound), kelvinLimits.upperBound)

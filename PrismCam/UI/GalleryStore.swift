@@ -1,21 +1,23 @@
 import Foundation
 import UIKit
 
-public struct CapturedPhotoRecord: Identifiable, Codable, Equatable, Sendable {
-    public let id: UUID
-    public let date: Date
-    public let dngFileName: String?
-    public let thumbnailFileName: String
+// MARK: - Records
+
+struct CapturedPhotoRecord: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let date: Date
+    let dngFileName: String?
+    let thumbnailFileName: String
     /// Full-resolution Prism-encoded photo (HEIC/JPEG with Gamma 2.2 ICC + optional RGB gain map),
     /// stored byte-for-byte as written to Photos so sharing never re-encodes.
     /// Optional for backward compatibility with `index.json` records written before it existed.
-    public var exportedFileName: String?
-    public var settings: PrismSettings
-    public var peakStopsAboveSDR: Float
-    public var percentPixelsInHDR: Float
+    var exportedFileName: String?
+    var settings: PrismSettings
+    var peakStopsAboveSDR: Float
+    var percentPixelsInHDR: Float
 
     /// True when the saved rendition carries meaningful HDR headroom.
-    public var hasHDR: Bool { peakStopsAboveSDR > 0.05 }
+    var hasHDR: Bool { peakStopsAboveSDR > 0.05 }
 }
 
 extension Array where Element == CapturedPhotoRecord {
@@ -32,10 +34,12 @@ extension Array where Element == CapturedPhotoRecord {
     }
 }
 
+// MARK: - Store
+
 /// Persists recent captured DNGs, exported Prism photos, and thumbnails in Documents/PrismCaptures
 /// for the grid gallery, sharing, and non-destructive re-developing in the RAW Lab.
-public final class GalleryStore: @unchecked Sendable {
-    public static let shared = GalleryStore()
+final class GalleryStore: @unchecked Sendable {
+    static let shared = GalleryStore()
 
     private let maxCachedCaptures = 25
     private let fileManager = FileManager.default
@@ -58,7 +62,7 @@ public final class GalleryStore: @unchecked Sendable {
 
     // MARK: - Index
 
-    public func loadRecords() -> [CapturedPhotoRecord] {
+    func loadRecords() -> [CapturedPhotoRecord] {
         queue.sync { readIndex() }
     }
 
@@ -101,7 +105,7 @@ public final class GalleryStore: @unchecked Sendable {
 
     // MARK: - Save / Update / Delete
 
-    public func saveCapture(
+    func saveCapture(
         rawDNGData: Data?,
         exportedData: Data,
         settings: PrismSettings,
@@ -110,7 +114,7 @@ public final class GalleryStore: @unchecked Sendable {
         queue.sync {
             let id = UUID()
             let dir = directoryURL
-            var dngName: String? = nil
+            var dngName: String?
             if let dng = rawDNGData {
                 let name = "\(id.uuidString).dng"
                 if (try? dng.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
@@ -152,7 +156,7 @@ public final class GalleryStore: @unchecked Sendable {
 
     /// Replaces the saved exported photo, thumbnail, settings, and metrics of an existing record
     /// (e.g. after re-exporting from the RAW Lab). Returns nil if the record no longer exists.
-    public func update(
+    func update(
         record: CapturedPhotoRecord,
         exportedData: Data,
         settings: PrismSettings,
@@ -186,7 +190,7 @@ public final class GalleryStore: @unchecked Sendable {
     /// Deletes the DNG, exported photo, and thumbnail of each record from disk and updates the index.
     /// Returns the remaining records (newest first).
     @discardableResult
-    public func delete(ids: Set<UUID>) -> [CapturedPhotoRecord] {
+    func delete(ids: Set<UUID>) -> [CapturedPhotoRecord] {
         queue.sync {
             var records = readIndex()
             for record in records where ids.contains(record.id) {
@@ -200,27 +204,35 @@ public final class GalleryStore: @unchecked Sendable {
 
     // MARK: - File Access
 
-    public func dngFileURL(for record: CapturedPhotoRecord) -> URL? {
+    func dngFileURL(for record: CapturedPhotoRecord) -> URL? {
         existingFileURL(named: record.dngFileName)
     }
 
-    public func exportedFileURL(for record: CapturedPhotoRecord) -> URL? {
+    func exportedFileURL(for record: CapturedPhotoRecord) -> URL? {
         existingFileURL(named: record.exportedFileName)
     }
 
-    public func dngData(for record: CapturedPhotoRecord) -> Data? {
+    func dngData(for record: CapturedPhotoRecord) -> Data? {
         guard let url = dngFileURL(for: record) else { return nil }
         return try? Data(contentsOf: url)
     }
 
+    private func existingFileURL(named name: String?) -> URL? {
+        guard let name else { return nil }
+        let url = directoryURL.appendingPathComponent(name)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    // MARK: - Thumbnails
+
     /// Memory-only thumbnail lookup (no disk I/O), safe to call from a SwiftUI `body`.
-    public func cachedThumbnail(for record: CapturedPhotoRecord) -> UIImage? {
+    func cachedThumbnail(for record: CapturedPhotoRecord) -> UIImage? {
         thumbnailCache.image(for: record.thumbnailFileName)
     }
 
     /// Returns the cached thumbnail, or reads + fully decodes it from disk and caches it.
     /// Performs synchronous file I/O on a miss: call off the main thread (see `loadThumbnail(for:)`).
-    public func thumbnailImage(for record: CapturedPhotoRecord) -> UIImage? {
+    private func thumbnailImage(for record: CapturedPhotoRecord) -> UIImage? {
         let name = record.thumbnailFileName
         if let cached = thumbnailCache.image(for: name) {
             return cached
@@ -235,19 +247,13 @@ public final class GalleryStore: @unchecked Sendable {
     }
 
     /// Async thumbnail load: instant on a cache hit, otherwise reads + decodes on a background task.
-    public func loadThumbnail(for record: CapturedPhotoRecord) async -> UIImage? {
+    func loadThumbnail(for record: CapturedPhotoRecord) async -> UIImage? {
         if let cached = cachedThumbnail(for: record) {
             return cached
         }
         return await Task.detached(priority: .utility) { [self] in
             thumbnailImage(for: record)
         }.value
-    }
-
-    private func existingFileURL(named name: String?) -> URL? {
-        guard let name else { return nil }
-        let url = directoryURL.appendingPathComponent(name)
-        return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
     // MARK: - Writing Helpers (call on `queue`)
@@ -266,8 +272,9 @@ public final class GalleryStore: @unchecked Sendable {
     private func writeThumbnail(from exportedData: Data, named name: String) {
         let url = directoryURL.appendingPathComponent(name)
         if let img = UIImage(data: exportedData),
-           let thumb = makeThumbnail(img, maxDimension: 360),
-           let jpg = thumb.jpegData(compressionQuality: 0.85) {
+            let thumb = makeThumbnail(img, maxDimension: 360),
+            let jpg = thumb.jpegData(compressionQuality: 0.85)
+        {
             try? jpg.write(to: url, options: .atomic)
             // Drop any stale rendition, then seed the cache with the freshly rendered bitmap.
             thumbnailCache.invalidate(name)
@@ -289,6 +296,8 @@ public final class GalleryStore: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - Thumbnail Cache
 
 /// Thread-safe in-memory thumbnail cache. A per-file generation counter prevents a background load
 /// that read the old file from re-caching a stale image after an update / delete invalidated it.

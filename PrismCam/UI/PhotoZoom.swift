@@ -7,7 +7,7 @@ import CoreGraphics
 /// texture in Metal, so a zoomed photo is drawn at full display resolution inside the canvas.
 struct PhotoZoom: Equatable, Sendable {
     static let identity = PhotoZoom()
-    static let scaleRange: ClosedRange<CGFloat> = 1...5
+    private static let scaleRange: ClosedRange<CGFloat> = 1...5
     static let doubleTapScale: CGFloat = 2.5
 
     var scale: CGFloat = 1

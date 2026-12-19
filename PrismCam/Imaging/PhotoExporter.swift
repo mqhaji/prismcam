@@ -6,13 +6,13 @@ import UniformTypeIdentifiers
 
 /// Encodes Prism SDR + HDR outputs into HEIC 10-bit or JPEG with Pure Gamma 2.2 ICC
 /// and an ISO 21496-1 RGB Gain Map, then saves to the user's Photos library.
-public final class PhotoExporter: @unchecked Sendable {
-    public enum ExportError: LocalizedError {
+final class PhotoExporter: @unchecked Sendable {
+    enum ExportError: LocalizedError {
         case encodingFailed
         case photosPermissionDenied
         case saveFailed(String)
 
-        public var errorDescription: String? {
+        var errorDescription: String? {
             switch self {
             case .encodingFailed: return "Failed to encode processed image."
             case .photosPermissionDenied: return "Photos library permission is required to save photos."
@@ -23,19 +23,23 @@ public final class PhotoExporter: @unchecked Sendable {
 
     private let engine: PrismMetalEngine
 
-    public init(engine: PrismMetalEngine = .shared) {
+    init(engine: PrismMetalEngine = .shared) {
         self.engine = engine
     }
 
     /// Encodes the processed dual-rendition result to HEIC or JPEG bytes.
-    public func encode(result: ProcessedRAWResult, settings: PrismSettings) throws -> (data: Data, fileExtension: String, utType: UTType) {
+    private func encode(
+        result: ProcessedRAWResult,
+        settings: PrismSettings
+    ) throws -> (data: Data, utType: UTType) {
         let sdrColorSpace = ColorSpaceFactory.sdrColorSpace(
             gamut: settings.sdrOutputGamut,
             transfer: settings.sdrTransferFunction
         )
 
         var options: [CIImageRepresentationOption: Any] = [
-            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): settings.compressionQuality
+            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String):
+                settings.compressionQuality
         ]
 
         // Attach HDR rendition with exact GPU-measured headroom (bounded by user's hdrPeakLinear)
@@ -51,7 +55,6 @@ public final class PhotoExporter: @unchecked Sendable {
         }
 
         let encodedData: Data?
-        let fileExt: String
         let utType: UTType
 
         switch settings.exportFormat {
@@ -61,7 +64,6 @@ public final class PhotoExporter: @unchecked Sendable {
                 colorSpace: sdrColorSpace,
                 options: options
             )
-            fileExt = "heic"
             utType = .heic
         case .jpegGainMap, .jpegSDR:
             encodedData = engine.ciContext.jpegRepresentation(
@@ -69,18 +71,17 @@ public final class PhotoExporter: @unchecked Sendable {
                 colorSpace: sdrColorSpace,
                 options: options
             )
-            fileExt = "jpg"
             utType = .jpeg
         }
 
         guard let data = encodedData else {
             throw ExportError.encodingFailed
         }
-        return (data, fileExt, utType)
+        return (data, utType)
     }
 
     /// Encodes and saves the photo (plus optional original DNG) directly into the iOS Photos library.
-    public func exportToPhotos(
+    func exportToPhotos(
         result: ProcessedRAWResult,
         rawDNGData: Data?,
         settings: PrismSettings

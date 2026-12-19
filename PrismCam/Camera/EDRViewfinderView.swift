@@ -2,7 +2,8 @@ import CoreVideo
 import Metal
 import MetalKit
 import SwiftUI
-import simd
+
+// MARK: - Preview Uniforms
 
 /// Uniforms matching `PreviewTransformUniforms` in `PrismShaders.metal`.
 private struct PreviewTransformUniforms {
@@ -14,49 +15,30 @@ private struct PreviewTransformUniforms {
     var previewGain: Float
 }
 
+// MARK: - Live Viewfinder
+
 /// Real-time 60fps Metal EDR viewfinder running the exact Prism v1.0.0 shader live
 /// on iPhone 13 Pro's Super Retina XDR display (`wantsExtendedDynamicRangeContent = true`).
-public struct EDRViewfinderView: UIViewRepresentable {
-    public let frameBox: LiveFrameBox
-    public let settings: PrismSettings
-    public let resolvedMatrices: PrismResolvedMatrices
-    public let splitPosition: Float
-    public let showHDRHighlights: Bool
-    public let previewSDRMode: Bool
-    /// Stops the 60fps render loop entirely (e.g. while the Gallery covers the camera).
-    public let isPaused: Bool
+struct EDRViewfinderView: UIViewRepresentable {
     /// Focus callbacks receive the AVFoundation point of interest and the touch location in the view.
-    public typealias FocusHandler = (_ pointOfInterest: CGPoint, _ location: CGPoint) -> Void
-    public var onTapToFocus: FocusHandler?
-    public var onLongPressToLock: FocusHandler?
+    typealias FocusHandler = (_ pointOfInterest: CGPoint, _ location: CGPoint) -> Void
 
-    public init(
-        frameBox: LiveFrameBox,
-        settings: PrismSettings,
-        resolvedMatrices: PrismResolvedMatrices,
-        splitPosition: Float = 0.0,
-        showHDRHighlights: Bool = false,
-        previewSDRMode: Bool = false,
-        isPaused: Bool = false,
-        onTapToFocus: FocusHandler? = nil,
-        onLongPressToLock: FocusHandler? = nil
-    ) {
-        self.frameBox = frameBox
-        self.settings = settings
-        self.resolvedMatrices = resolvedMatrices
-        self.splitPosition = splitPosition
-        self.showHDRHighlights = showHDRHighlights
-        self.previewSDRMode = previewSDRMode
-        self.isPaused = isPaused
-        self.onTapToFocus = onTapToFocus
-        self.onLongPressToLock = onLongPressToLock
-    }
+    let frameBox: LiveFrameBox
+    let settings: PrismSettings
+    let resolvedMatrices: PrismResolvedMatrices
+    let splitPosition: Float
+    let showHDRHighlights: Bool
+    let previewSDRMode: Bool
+    /// Stops the 60fps render loop entirely (e.g. while the Gallery covers the camera).
+    let isPaused: Bool
+    let onTapToFocus: FocusHandler
+    let onLongPressToLock: FocusHandler
 
-    public func makeCoordinator() -> Coordinator {
+    func makeCoordinator() -> Coordinator {
         Coordinator(frameBox: frameBox)
     }
 
-    public func makeUIView(context: Context) -> MTKView {
+    func makeUIView(context: Context) -> MTKView {
         let engine = PrismMetalEngine.shared
         let view = MTKView(frame: .zero, device: engine.device)
         view.colorPixelFormat = .rgba16Float
@@ -95,7 +77,7 @@ public struct EDRViewfinderView: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: MTKView, context: Context) {
+    func updateUIView(_ uiView: MTKView, context: Context) {
         context.coordinator.update(
             settings: settings,
             resolved: resolvedMatrices,
@@ -110,7 +92,7 @@ public struct EDRViewfinderView: UIViewRepresentable {
         }
     }
 
-    public final class Coordinator: NSObject, MTKViewDelegate {
+    final class Coordinator: NSObject, MTKViewDelegate {
         private let frameBox: LiveFrameBox
         private let engine = PrismMetalEngine.shared
         private var textureCache: CVMetalTextureCache?
@@ -168,15 +150,16 @@ public struct EDRViewfinderView: UIViewRepresentable {
             handler?(CGPoint(x: nx, y: ny), loc)
         }
 
-        public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-        public func draw(in view: MTKView) {
+        func draw(in view: MTKView) {
             guard let frame = frameBox.latest(),
-                  let cache = textureCache,
-                  let drawable = view.currentDrawable,
-                  let passDesc = view.currentRenderPassDescriptor,
-                  let cb = engine.commandQueue.makeCommandBuffer(),
-                  let enc = cb.makeRenderCommandEncoder(descriptor: passDesc) else {
+                let cache = textureCache,
+                let drawable = view.currentDrawable,
+                let passDesc = view.currentRenderPassDescriptor,
+                let cb = engine.commandQueue.makeCommandBuffer(),
+                let enc = cb.makeRenderCommandEncoder(descriptor: passDesc)
+            else {
                 return
             }
 
@@ -189,21 +172,22 @@ public struct EDRViewfinderView: UIViewRepresentable {
             }
 
             let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
-            var tex0: MTLTexture?
-            var tex1: MTLTexture?
-            var inputType: Int32 = 3 // BGRA sRGB default
+            let tex0: MTLTexture?
+            let tex1: MTLTexture?
+            let inputType: Int32
 
-            if pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
-               pixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange {
+            switch pixelFormat {
+            case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
                 tex0 = makeCVTexture(cache: cache, buffer: pixelBuffer, format: .r16Unorm, plane: 0)
                 tex1 = makeCVTexture(cache: cache, buffer: pixelBuffer, format: .rg16Unorm, plane: 1)
                 inputType = 1
-            } else if pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-                      pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
                 tex0 = makeCVTexture(cache: cache, buffer: pixelBuffer, format: .r8Unorm, plane: 0)
                 tex1 = makeCVTexture(cache: cache, buffer: pixelBuffer, format: .rg8Unorm, plane: 1)
                 inputType = 2
-            } else {
+            default:  // BGRA sRGB
                 tex0 = makeCVTexture(cache: cache, buffer: pixelBuffer, format: .bgra8Unorm, plane: 0)
                 tex1 = tex0
                 inputType = 3
@@ -228,7 +212,8 @@ public struct EDRViewfinderView: UIViewRepresentable {
             }
 
             let screenHeadroom = Float(view.window?.screen.currentEDRHeadroom ?? 1.0)
-            let desiredPeak = (settings.exportFormat.includesHDRGainMap && !previewSDRMode)
+            let desiredPeak =
+                (settings.exportFormat.includesHDRGainMap && !previewSDRMode)
                 ? min(settings.hdrPeakLinear, max(1.0, screenHeadroom))
                 : 1.0
 
@@ -254,7 +239,6 @@ public struct EDRViewfinderView: UIViewRepresentable {
             )
 
             enc.setRenderPipelineState(engine.previewRenderPipeline)
-            enc.setVertexBytes(&xform, length: MemoryLayout<PreviewTransformUniforms>.stride, index: 0)
             enc.setFragmentTexture(primaryTex, index: 0)
             enc.setFragmentTexture(secondaryTex, index: 1)
             enc.setFragmentBytes(&prismUniforms, length: MemoryLayout<PrismUniforms>.stride, index: 0)
@@ -286,20 +270,22 @@ public struct EDRViewfinderView: UIViewRepresentable {
     }
 }
 
+// MARK: - Static RAW Preview
+
 /// Static Metal EDR Image View for the non-destructive RAW Lab (`DevelopView`).
 /// Displays a linear BT.709 `MTLTexture` through Prism in true XDR HDR with live SDR/HDR split slider!
-public struct EDRStaticPreviewView: UIViewRepresentable {
-    public let linearTexture: MTLTexture?
-    public let settings: PrismSettings
-    public let resolvedMatrices: PrismResolvedMatrices
-    public let splitPosition: Float
-    public let showHDRHighlights: Bool
-    public let previewSDRMode: Bool
-    var zoom: PhotoZoom = .identity
+struct EDRStaticPreviewView: UIViewRepresentable {
+    let linearTexture: MTLTexture?
+    let settings: PrismSettings
+    let resolvedMatrices: PrismResolvedMatrices
+    let splitPosition: Float
+    let showHDRHighlights: Bool
+    let previewSDRMode: Bool
+    let zoom: PhotoZoom
 
-    public func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    public func makeUIView(context: Context) -> MTKView {
+    func makeUIView(context: Context) -> MTKView {
         let engine = PrismMetalEngine.shared
         let view = MTKView(frame: .zero, device: engine.device)
         view.colorPixelFormat = .rgba16Float
@@ -329,7 +315,7 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
         return view
     }
 
-    public func updateUIView(_ uiView: MTKView, context: Context) {
+    func updateUIView(_ uiView: MTKView, context: Context) {
         let changed = context.coordinator.update(
             texture: linearTexture,
             settings: settings,
@@ -345,7 +331,7 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
         }
     }
 
-    public final class Coordinator: NSObject, MTKViewDelegate {
+    final class Coordinator: NSObject, MTKViewDelegate {
         private let engine = PrismMetalEngine.shared
         private var texture: MTLTexture?
         private var settings = PrismSettings.prismRecommended
@@ -366,7 +352,8 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
             previewSDRMode: Bool,
             zoom: PhotoZoom
         ) -> Bool {
-            let changed = texture !== self.texture
+            let changed =
+                texture !== self.texture
                 || settings != self.settings
                 || resolved != self.resolved
                 || splitPosition != self.splitPosition
@@ -384,16 +371,17 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
             return true
         }
 
-        public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
             view.setNeedsDisplay()
         }
 
-        public func draw(in view: MTKView) {
+        func draw(in view: MTKView) {
             guard let tex = texture,
-                  let drawable = view.currentDrawable,
-                  let passDesc = view.currentRenderPassDescriptor,
-                  let cb = engine.commandQueue.makeCommandBuffer(),
-                  let enc = cb.makeRenderCommandEncoder(descriptor: passDesc) else {
+                let drawable = view.currentDrawable,
+                let passDesc = view.currentRenderPassDescriptor,
+                let cb = engine.commandQueue.makeCommandBuffer(),
+                let enc = cb.makeRenderCommandEncoder(descriptor: passDesc)
+            else {
                 return
             }
 
@@ -419,7 +407,8 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
             )
 
             let screenHeadroom = Float(view.window?.screen.currentEDRHeadroom ?? 1.0)
-            let desiredPeak = (settings.exportFormat.includesHDRGainMap && !previewSDRMode)
+            let desiredPeak =
+                (settings.exportFormat.includesHDRGainMap && !previewSDRMode)
                 ? min(settings.hdrPeakLinear, max(1.0, screenHeadroom))
                 : 1.0
 
@@ -445,7 +434,6 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
             )
 
             enc.setRenderPipelineState(engine.previewRenderPipeline)
-            enc.setVertexBytes(&xform, length: MemoryLayout<PreviewTransformUniforms>.stride, index: 0)
             enc.setFragmentTexture(tex, index: 0)
             enc.setFragmentTexture(tex, index: 1)
             enc.setFragmentBytes(&prismUniforms, length: MemoryLayout<PrismUniforms>.stride, index: 0)

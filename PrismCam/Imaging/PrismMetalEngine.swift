@@ -1,22 +1,25 @@
 import CoreImage
 import Foundation
 import Metal
-import simd
 
-public struct HDRFrameMetrics: Sendable, Equatable {
+// MARK: - HDR Metrics
+
+struct HDRFrameMetrics: Sendable, Equatable {
     /// Peak channel value relative to SDR diffuse white (1.0).
-    public let peakLinear: Float
+    let peakLinear: Float
     /// Peak stops above SDR diffuse white (`log2(max(peakLinear, 1))`).
-    public let peakStopsAboveSDR: Float
+    let peakStopsAboveSDR: Float
     /// Percentage (0...100) of pixels with at least one channel exceeding SDR white (1.02).
-    public let percentPixelsInHDR: Float
+    let percentPixelsInHDR: Float
 
-    public static let sdrOnly = HDRFrameMetrics(peakLinear: 1.0, peakStopsAboveSDR: 0.0, percentPixelsInHDR: 0.0)
+    static let sdrOnly = HDRFrameMetrics(peakLinear: 1.0, peakStopsAboveSDR: 0.0, percentPixelsInHDR: 0.0)
 }
 
+// MARK: - Engine
+
 /// Shared Metal compute & render engine for both full-resolution RAW processing and 60fps EDR preview.
-public final class PrismMetalEngine: @unchecked Sendable {
-    public static let shared: PrismMetalEngine = {
+final class PrismMetalEngine: @unchecked Sendable {
+    static let shared: PrismMetalEngine = {
         do {
             return try PrismMetalEngine()
         } catch {
@@ -24,21 +27,23 @@ public final class PrismMetalEngine: @unchecked Sendable {
         }
     }()
 
-    public let device: MTLDevice
-    public let commandQueue: MTLCommandQueue
-    public let ciContext: CIContext
-    public let computePipeline: MTLComputePipelineState
-    public let hdrStatsPipeline: MTLComputePipelineState
-    public let previewRenderPipeline: MTLRenderPipelineState
+    let device: MTLDevice
+    let commandQueue: MTLCommandQueue
+    let ciContext: CIContext
+    private let computePipeline: MTLComputePipelineState
+    private let hdrStatsPipeline: MTLComputePipelineState
+    let previewRenderPipeline: MTLRenderPipelineState
 
-    public enum EngineError: LocalizedError {
+    // MARK: - Errors
+
+    enum EngineError: LocalizedError {
         case metalUnavailable
         case libraryUnavailable
         case functionNotFound(String)
         case textureAllocationFailed
         case commandBufferFailed(String)
 
-        public var errorDescription: String? {
+        var errorDescription: String? {
             switch self {
             case .metalUnavailable: return "Metal GPU is unavailable on this device."
             case .libraryUnavailable: return "Failed to load PrismCam Metal shader library."
@@ -49,33 +54,25 @@ public final class PrismMetalEngine: @unchecked Sendable {
         }
     }
 
-    public init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
+    // MARK: - Setup
+
+    init(device: MTLDevice? = MTLCreateSystemDefaultDevice()) throws {
         guard let dev = device, let queue = dev.makeCommandQueue() else {
             throw EngineError.metalUnavailable
         }
         self.device = dev
         self.commandQueue = queue
 
-        self.ciContext = CIContext(mtlCommandQueue: queue, options: [
-            .workingColorSpace: ColorSpaceFactory.extendedLinearBT709,
-            .workingFormat: CIFormat.RGBAf,
-            .cacheIntermediates: false
-        ])
+        self.ciContext = CIContext(
+            mtlCommandQueue: queue,
+            options: [
+                .workingColorSpace: ColorSpaceFactory.extendedLinearBT709,
+                .workingFormat: CIFormat.RGBAf,
+                .cacheIntermediates: false,
+            ]
+        )
 
-        let library: MTLLibrary
-        if let defaultLib = dev.makeDefaultLibrary(),
-           defaultLib.makeFunction(name: "prismTonemapCompute") != nil {
-            library = defaultLib
-        } else if let shaderURL = Bundle.main.url(forResource: "PrismShaders", withExtension: "metal")
-            ?? Bundle(for: PrismMetalEngine.self).url(forResource: "PrismShaders", withExtension: "metal"),
-                  let source = try? String(contentsOf: shaderURL, encoding: .utf8) {
-            let options = MTLCompileOptions()
-            options.mathMode = .safe
-            options.mathFloatingPointFunctions = .precise
-            library = try dev.makeLibrary(source: source, options: options)
-        } else {
-            throw EngineError.libraryUnavailable
-        }
+        let library = try Self.loadLibrary(device: dev)
 
         guard let tonemapFn = library.makeFunction(name: "prismTonemapCompute") else {
             throw EngineError.functionNotFound("prismTonemapCompute")
@@ -88,7 +85,8 @@ public final class PrismMetalEngine: @unchecked Sendable {
         self.hdrStatsPipeline = try dev.makeComputePipelineState(function: statsFn)
 
         guard let vertFn = library.makeFunction(name: "fullscreenQuadVertex"),
-              let fragFn = library.makeFunction(name: "prismPreviewFragment") else {
+            let fragFn = library.makeFunction(name: "prismPreviewFragment")
+        else {
             throw EngineError.functionNotFound("fullscreenQuadVertex / prismPreviewFragment")
         }
         let renderDesc = MTLRenderPipelineDescriptor()
@@ -98,7 +96,33 @@ public final class PrismMetalEngine: @unchecked Sendable {
         self.previewRenderPipeline = try dev.makeRenderPipelineState(descriptor: renderDesc)
     }
 
-    public func makeFloatTexture(width: Int, height: Int, pixelFormat: MTLPixelFormat = .rgba32Float) throws -> MTLTexture {
+    /// Uses the bundle's precompiled library if there is one; otherwise compiles the bundled
+    /// `PrismShaders.metal` source with IEEE-safe, precise math.
+    private static func loadLibrary(device: MTLDevice) throws -> MTLLibrary {
+        if let defaultLib = device.makeDefaultLibrary(),
+            defaultLib.makeFunction(name: "prismTonemapCompute") != nil
+        {
+            return defaultLib
+        }
+        let shaderURL =
+            Bundle.main.url(forResource: "PrismShaders", withExtension: "metal")
+            ?? Bundle(for: PrismMetalEngine.self).url(forResource: "PrismShaders", withExtension: "metal")
+        guard let shaderURL, let source = try? String(contentsOf: shaderURL, encoding: .utf8) else {
+            throw EngineError.libraryUnavailable
+        }
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        options.mathFloatingPointFunctions = .precise
+        return try device.makeLibrary(source: source, options: options)
+    }
+
+    // MARK: - Textures
+
+    func makeFloatTexture(
+        width: Int,
+        height: Int,
+        pixelFormat: MTLPixelFormat = .rgba32Float
+    ) throws -> MTLTexture {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
             width: max(1, width),
@@ -113,8 +137,10 @@ public final class PrismMetalEngine: @unchecked Sendable {
         return tex
     }
 
+    // MARK: - Compute Passes
+
     /// Runs the exact Prism v1.0.0 tonemapper compute kernel on a linear BT.709 GPU texture.
-    public func runPrismCompute(
+    func runPrismCompute(
         inputTexture: MTLTexture,
         uniforms: PrismUniforms,
         outputPixelFormat: MTLPixelFormat = .rgba16Float
@@ -125,7 +151,8 @@ public final class PrismMetalEngine: @unchecked Sendable {
             pixelFormat: outputPixelFormat
         )
         guard let cb = commandQueue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
+            let enc = cb.makeComputeCommandEncoder()
+        else {
             throw EngineError.commandBufferFailed("Could not create command buffer")
         }
 
@@ -151,16 +178,18 @@ public final class PrismMetalEngine: @unchecked Sendable {
     }
 
     /// Measures peak HDR linear value and percentage of pixels above SDR diffuse white (1.02).
-    public func measureHDRMetrics(texture: MTLTexture) -> HDRFrameMetrics {
+    func measureHDRMetrics(texture: MTLTexture) -> HDRFrameMetrics {
         struct StatsBuffer {
             var aboveSDRCount: UInt32 = 0
             var totalCount: UInt32 = 0
             var maxPeakFixed: UInt32 = 10000
         }
         var initial = StatsBuffer()
-        guard let buf = device.makeBuffer(bytes: &initial, length: MemoryLayout<StatsBuffer>.stride, options: .storageModeShared),
-              let cb = commandQueue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
+        let length = MemoryLayout<StatsBuffer>.stride
+        guard let buf = device.makeBuffer(bytes: &initial, length: length, options: .storageModeShared),
+            let cb = commandQueue.makeCommandBuffer(),
+            let enc = cb.makeComputeCommandEncoder()
+        else {
             return .sdrOnly
         }
 

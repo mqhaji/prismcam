@@ -4,22 +4,23 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
-import UIKit
 
-public enum CameraLens: String, CaseIterable, Identifiable, Sendable {
+// MARK: - Lenses & Telemetry
+
+enum CameraLens: String, CaseIterable, Identifiable, Sendable {
     case ultraWide = "0.5×"
     case wide = "1×"
     case telephoto = "3×"
     case front = "Front"
 
-    public var id: String { rawValue }
+    var id: String { rawValue }
 
     /// Viewfinder pill label: only the active lens carries the "×", as in the Camera app.
-    public func pillLabel(isActive: Bool) -> String {
+    func pillLabel(isActive: Bool) -> String {
         isActive ? rawValue : rawValue.replacingOccurrences(of: "×", with: "")
     }
 
-    public var deviceType: AVCaptureDevice.DeviceType {
+    var deviceType: AVCaptureDevice.DeviceType {
         switch self {
         case .ultraWide: return .builtInUltraWideCamera
         case .wide: return .builtInWideAngleCamera
@@ -28,20 +29,19 @@ public enum CameraLens: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    public var position: AVCaptureDevice.Position {
+    var position: AVCaptureDevice.Position {
         self == .front ? .front : .back
     }
 }
 
-public struct LiveTelemetry: Equatable, Sendable {
-    public var iso: Float = 100
-    public var shutterSeconds: Double = 1.0 / 120.0
-    public var exposureBiasEV: Float = 0.0
-    public var isRAWActive: Bool = true
-    public var rawFormatLabel: String = "Bayer RAW"
-    public var is10BitPreview: Bool = false
+struct LiveTelemetry: Equatable, Sendable {
+    var iso: Float = 100
+    var shutterSeconds: Double = 1.0 / 120.0
+    var isRAWActive: Bool = true
+    var rawFormatLabel: String = "Bayer RAW"
+    var is10BitPreview: Bool = false
 
-    public var shutterDisplay: String {
+    var shutterDisplay: String {
         if shutterSeconds <= 0 { return "—" }
         if shutterSeconds >= 0.5 {
             return String(format: "%.1fs", shutterSeconds)
@@ -51,14 +51,16 @@ public struct LiveTelemetry: Equatable, Sendable {
     }
 }
 
+// MARK: - Live Frame Handoff
+
 /// Thread-safe holder for the latest live camera CVPixelBuffer (zero-allocation frame handoff to Metal).
-public final class LiveFrameBox: @unchecked Sendable {
+final class LiveFrameBox: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer: CVPixelBuffer?
     private var isHLG10Bit: Bool = false
     private var isFrontCamera: Bool = false
 
-    public func update(pixelBuffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool) {
+    func update(pixelBuffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool) {
         lock.lock()
         self.buffer = pixelBuffer
         self.isHLG10Bit = isHLG10Bit
@@ -66,13 +68,15 @@ public final class LiveFrameBox: @unchecked Sendable {
         lock.unlock()
     }
 
-    public func latest() -> (buffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool)? {
+    func latest() -> (buffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool)? {
         lock.lock()
         defer { lock.unlock() }
         guard let buf = buffer else { return nil }
         return (buf, isHLG10Bit, isFrontCamera)
     }
 }
+
+// MARK: - Session Controller
 
 /// Non-main-actor controller owning AVFoundation session state strictly on `sessionQueue`.
 private final class CaptureSessionController: @unchecked Sendable {
@@ -88,9 +92,11 @@ private final class CaptureSessionController: @unchecked Sendable {
     var isCurrentPreview10Bit = false
     var isConfigured = false
 
-    func readExposureSnapshot() -> (iso: Float, shutterSeconds: Double, bias: Float)? {
+    // MARK: - Exposure & Focus
+
+    func readExposureSnapshot() -> (iso: Float, shutterSeconds: Double)? {
         guard let dev = currentDevice else { return nil }
-        return (dev.iso, CMTimeGetSeconds(dev.exposureDuration), dev.exposureTargetBias)
+        return (dev.iso, CMTimeGetSeconds(dev.exposureDuration))
     }
 
     /// Bumped on every focus / exposure request so a pending deferred lock is dropped when superseded.
@@ -137,6 +143,8 @@ private final class CaptureSessionController: @unchecked Sendable {
         }
     }
 
+    // MARK: - Lens & Format Configuration
+
     func discoverAvailableLenses() -> [CameraLens] {
         var found: [CameraLens] = []
         for lens in [CameraLens.ultraWide, .wide, .telephoto] {
@@ -148,14 +156,15 @@ private final class CaptureSessionController: @unchecked Sendable {
     }
 
     func attachLens(_ lens: CameraLens) -> (error: String?, status: (isRAW: Bool, label: String, is10Bit: Bool)) {
-        let device = AVCaptureDevice.default(lens.deviceType, for: .video, position: lens.position)
+        let device =
+            AVCaptureDevice.default(lens.deviceType, for: .video, position: lens.position)
             ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: lens.position)
             ?? AVCaptureDevice.default(for: .video)
         guard let device else {
             return ("No camera device available.", (false, "Unavailable", false))
         }
 
-        var errorMsg: String? = nil
+        var errorMsg: String?
         session.beginConfiguration()
         if let existing = currentInput {
             session.removeInput(existing)
@@ -174,7 +183,8 @@ private final class CaptureSessionController: @unchecked Sendable {
         // Configure 10-bit HLG HDR live preview if supported by active photo format; else BGRA
         var using10Bit = false
         if device.activeFormat.isVideoHDRSupported,
-           videoOutput.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) {
+            videoOutput.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        {
             do {
                 try device.lockForConfiguration()
                 device.automaticallyAdjustsVideoHDREnabled = false
@@ -215,7 +225,10 @@ private final class CaptureSessionController: @unchecked Sendable {
     }
 
     func configurePhotoOutput() -> (isRAW: Bool, label: String, is10Bit: Bool) {
-        let wantProRAW = (currentCaptureMode == .linearProRAW) && photoOutput.isAppleProRAWSupported && photoOutput.isAppleProRAWEnabled
+        let wantProRAW =
+            (currentCaptureMode == .linearProRAW)
+            && photoOutput.isAppleProRAWSupported
+            && photoOutput.isAppleProRAWEnabled
 
         let rawFormats = photoOutput.availableRawPhotoPixelFormatTypes
         let hasBayer = rawFormats.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
@@ -239,29 +252,29 @@ private final class CaptureSessionController: @unchecked Sendable {
     }
 }
 
+// MARK: - Camera Manager
+
 /// Manages AVFoundation capture on iPhone 13 Pro:
 /// - True single-frame Bayer RAW (zero Apple processing) or Linear ProRAW
 /// - 0.5× / 1× / 3× rear lens switching + front fallback
 /// - Tap-to-focus/expose, EV bias slider, AE/AF lock, flash
 /// - 60fps video output feeding the Metal EDR Prism viewfinder
 @MainActor
-public final class CameraManager: NSObject, ObservableObject {
-    @Published public var activeLens: CameraLens = .wide
-    @Published public var availableLenses: [CameraLens] = [.ultraWide, .wide, .telephoto]
-    @Published public var isSessionRunning = false
-    @Published public var isCapturing = false
-    @Published public var isProcessing = false
-    @Published public var flashMode: AVCaptureDevice.FlashMode = .off
-    @Published public var exposureBiasEV: Float = 0.0
-    @Published public var isAEAFocked = false
-    @Published public var telemetry = LiveTelemetry()
-    @Published public var authorizationDenied = false
-    @Published public var statusBanner: String?
-    @Published public var lastErrorMessage: String?
-    @Published public var lastCapturedMetrics: HDRFrameMetrics?
+final class CameraManager: NSObject, ObservableObject {
+    @Published private(set) var activeLens: CameraLens = .wide
+    @Published private(set) var availableLenses: [CameraLens] = [.ultraWide, .wide, .telephoto]
+    @Published private(set) var isCapturing = false
+    @Published private(set) var isProcessing = false
+    @Published private(set) var flashMode: AVCaptureDevice.FlashMode = .off
+    @Published private(set) var exposureBiasEV: Float = 0.0
+    @Published private(set) var isAEAFLocked = false
+    @Published private(set) var telemetry = LiveTelemetry()
+    @Published private(set) var authorizationDenied = false
+    @Published private(set) var statusBanner: String?
+    @Published var lastErrorMessage: String?
 
-    public let frameBox = LiveFrameBox()
-    public var onCaptureCompleted: ((CapturedPhotoRecord) -> Void)?
+    let frameBox = LiveFrameBox()
+    var onCaptureCompleted: ((CapturedPhotoRecord) -> Void)?
 
     private let controller = CaptureSessionController()
     private var pendingCaptureSettings: PrismSettings?
@@ -270,11 +283,9 @@ public final class CameraManager: NSObject, ObservableObject {
     private let rawProcessor = RAWProcessor()
     private let photoExporter = PhotoExporter()
 
-    public override init() {
-        super.init()
-    }
+    // MARK: - Session Lifecycle
 
-    public func start(captureMode: RAWCaptureMode) {
+    func start(captureMode: RAWCaptureMode) {
         let ctrl = controller
         ctrl.sessionQueue.async {
             ctrl.currentCaptureMode = captureMode
@@ -298,21 +309,20 @@ public final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    public func stop() {
+    func stop() {
         telemetryTimer?.invalidate()
         telemetryTimer = nil
         let ctrl = controller
-        ctrl.sessionQueue.async { [weak self] in
+        ctrl.sessionQueue.async {
             if ctrl.session.isRunning {
                 ctrl.session.stopRunning()
-            }
-            Task { @MainActor [weak self] in
-                self?.isSessionRunning = false
             }
         }
     }
 
-    public func updateCaptureMode(_ mode: RAWCaptureMode) {
+    // MARK: - Camera Controls
+
+    func updateCaptureMode(_ mode: RAWCaptureMode) {
         let ctrl = controller
         ctrl.sessionQueue.async { [weak self] in
             guard ctrl.currentCaptureMode != mode else { return }
@@ -324,10 +334,10 @@ public final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    public func switchLens(to lens: CameraLens) {
+    func switchLens(to lens: CameraLens) {
         guard lens != activeLens else { return }
         activeLens = lens
-        isAEAFocked = false
+        isAEAFLocked = false
         exposureBiasEV = 0.0
         let ctrl = controller
         ctrl.sessionQueue.async { [weak self] in
@@ -343,7 +353,7 @@ public final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    public func setExposureBias(_ ev: Float) {
+    func setExposureBias(_ ev: Float) {
         exposureBiasEV = ev
         let ctrl = controller
         ctrl.sessionQueue.async {
@@ -353,12 +363,12 @@ public final class CameraManager: NSObject, ObservableObject {
                 try dev.lockForConfiguration()
                 dev.setExposureTargetBias(clamped)
                 dev.unlockForConfiguration()
-            } catch { }
+            } catch {}
         }
     }
 
-    public func focusAndExpose(atNormalizedPoint point: CGPoint, lock: Bool = false) {
-        isAEAFocked = lock
+    func focusAndExpose(atNormalizedPoint point: CGPoint, lock: Bool = false) {
+        isAEAFLocked = lock
         let ctrl = controller
         ctrl.sessionQueue.async {
             ctrl.focusAndExpose(at: point, lock: lock)
@@ -366,11 +376,11 @@ public final class CameraManager: NSObject, ObservableObject {
     }
 
     /// Returns to continuous focus and exposure, metered at the center of the frame.
-    public func unlockAEAF() {
+    func unlockAEAF() {
         focusAndExpose(atNormalizedPoint: CGPoint(x: 0.5, y: 0.5), lock: false)
     }
 
-    public func cycleFlashMode() {
+    func cycleFlashMode() {
         switch flashMode {
         case .off: flashMode = .auto
         case .auto: flashMode = .on
@@ -379,7 +389,9 @@ public final class CameraManager: NSObject, ObservableObject {
         }
     }
 
-    public func capturePhoto(settings: PrismSettings) {
+    // MARK: - Photo Capture
+
+    func capturePhoto(settings: PrismSettings) {
         guard !isCapturing else { return }
         isCapturing = true
         pendingCaptureSettings = settings
@@ -401,12 +413,17 @@ public final class CameraManager: NSObject, ObservableObject {
             let rawFormats = ctrl.photoOutput.availableRawPhotoPixelFormatTypes
 
             let selectedRawFormat: OSType?
-            if mode == .linearProRAW && ctrl.photoOutput.isAppleProRAWSupported && ctrl.photoOutput.isAppleProRAWEnabled {
-                selectedRawFormat = rawFormats.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) })
+            if mode == .linearProRAW,
+                ctrl.photoOutput.isAppleProRAWSupported,
+                ctrl.photoOutput.isAppleProRAWEnabled
+            {
+                selectedRawFormat =
+                    rawFormats.first(where: { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) })
                     ?? rawFormats.first
             } else {
                 // Pure single-frame Bayer RAW — ZERO Apple computational fusion!
-                selectedRawFormat = rawFormats.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) })
+                selectedRawFormat =
+                    rawFormats.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) })
                     ?? rawFormats.first
             }
 
@@ -438,9 +455,9 @@ public final class CameraManager: NSObject, ObservableObject {
         let videoDelegate: AVCaptureVideoDataOutputSampleBufferDelegate = self
 
         ctrl.sessionQueue.async { [weak self] in
-            var discoveredLenses: [CameraLens]? = nil
-            var initialStatus: (isRAW: Bool, label: String, is10Bit: Bool)? = nil
-            var initialError: String? = nil
+            var discoveredLenses: [CameraLens]?
+            var initialStatus: (isRAW: Bool, label: String, is10Bit: Bool)?
+            var initialError: String?
 
             if !ctrl.isConfigured {
                 discoveredLenses = ctrl.discoverAvailableLenses()
@@ -478,7 +495,6 @@ public final class CameraManager: NSObject, ObservableObject {
                 if let lenses = finalLenses { self.availableLenses = lenses }
                 if let err = finalError { self.lastErrorMessage = err }
                 if let st = finalStatus { self.applyFormatStatus(st) }
-                self.isSessionRunning = true
                 self.startTelemetryPolling()
             }
         }
@@ -501,7 +517,6 @@ public final class CameraManager: NSObject, ObservableObject {
                     guard let self else { return }
                     self.telemetry.iso = snap.iso
                     self.telemetry.shutterSeconds = snap.shutterSeconds
-                    self.telemetry.exposureBiasEV = snap.bias
                 }
             }
         }
@@ -511,14 +526,16 @@ public final class CameraManager: NSObject, ObservableObject {
 // MARK: - Live Video Delegate (Feeds Metal EDR Viewfinder)
 
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
-    nonisolated public func captureOutput(
+    nonisolated func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let fmt = CVPixelBufferGetPixelFormatType(pixelBuffer)
-        let is10Bit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+        let is10Bit =
+            fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            || fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
         let isFront = (connection.inputPorts.first?.sourceDevicePosition == .front)
         frameBox.update(pixelBuffer: pixelBuffer, isHLG10Bit: is10Bit, isFrontCamera: isFront)
     }
@@ -527,7 +544,7 @@ extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate {
 // MARK: - Photo Capture Delegate (RAW -> Prism -> Gamma 2.2 + ISO Gain Map -> Photos)
 
 extension CameraManager: AVCapturePhotoCaptureDelegate {
-    nonisolated public func photoOutput(
+    nonisolated func photoOutput(
         _ output: AVCapturePhotoOutput,
         didFinishProcessingPhoto photo: AVCapturePhoto,
         error: Error?
@@ -570,14 +587,31 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
                             throw RAWProcessor.ProcessingError.invalidRAWData
                         }
                         let extent = ci.extent.integral
-                        let normalized = ci.transformed(by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y))
-                        let tex = try PrismMetalEngine.shared.makeFloatTexture(width: Int(extent.width), height: Int(extent.height), pixelFormat: .rgba32Float)
-                        if let cb = PrismMetalEngine.shared.commandQueue.makeCommandBuffer() {
-                            PrismMetalEngine.shared.ciContext.render(normalized, to: tex, commandBuffer: cb, bounds: CGRect(origin: .zero, size: extent.size), colorSpace: ColorSpaceFactory.extendedLinearBT709)
+                        let normalized = ci.transformed(
+                            by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)
+                        )
+                        let engine = PrismMetalEngine.shared
+                        let tex = try engine.makeFloatTexture(
+                            width: Int(extent.width),
+                            height: Int(extent.height),
+                            pixelFormat: .rgba32Float
+                        )
+                        if let cb = engine.commandQueue.makeCommandBuffer() {
+                            engine.ciContext.render(
+                                normalized,
+                                to: tex,
+                                commandBuffer: cb,
+                                bounds: CGRect(origin: .zero, size: extent.size),
+                                colorSpace: ColorSpaceFactory.extendedLinearBT709
+                            )
                             cb.commit()
                             await cb.completed()
                         }
-                        processed = try processor.runDualPrismPasses(linearTexture: tex, metadata: ci.properties, settings: settings)
+                        processed = try processor.runDualPrismPasses(
+                            linearTexture: tex,
+                            metadata: ci.properties,
+                            settings: settings
+                        )
                         rawDataForArchive = nil
                     }
 
@@ -596,7 +630,6 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
 
                     await MainActor.run {
                         self.isProcessing = false
-                        self.lastCapturedMetrics = processed.hdrMetrics
                         if settings.exportFormat.includesHDRGainMap && settings.hdrPeakStops > 0.05 {
                             self.statusBanner = String(
                                 format: "Saved HDR (+%.2f EV · %.1f%% HDR) + γ2.2 SDR",

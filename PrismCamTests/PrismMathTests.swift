@@ -1,7 +1,7 @@
-import XCTest
-import CoreImage
 import Metal
+import XCTest
 import simd
+
 @testable import PrismCam
 
 final class PrismMathTests: XCTestCase {
@@ -11,9 +11,9 @@ final class PrismMathTests: XCTestCase {
 
         // Verify exact match against prism_standalone.hlsl lines 119-130
         let expectedOutset: [Double] = [
-             1.432315985, -0.364346774, -0.067969211,
-            -0.139177176,  1.294197307, -0.155020130,
-            -0.087061946, -0.261925217,  1.348987163
+            1.432315985, -0.364346774, -0.067969211,
+            -0.139177176, 1.294197307, -0.155020130,
+            -0.087061946, -0.261925217, 1.348987163,
         ]
         let expectedYWeights: [Double] = [0.198745886, 0.829186054, -0.027931941]
 
@@ -41,7 +41,12 @@ final class PrismMathTests: XCTestCase {
         let solved = PrismPrimaryAuthoring.resolve(flight)
 
         for i in 0..<9 {
-            XCTAssertEqual(solved.insetRowMajor[i], PrismPrimaryAuthoring.prismDefaultInset[i], accuracy: 5e-4, "Solver Inset[\(i)] diverged")
+            XCTAssertEqual(
+                solved.insetRowMajor[i],
+                PrismPrimaryAuthoring.prismDefaultInset[i],
+                accuracy: 5e-4,
+                "Solver Inset[\(i)] diverged"
+            )
         }
         // White point preservation: inset * [1,1,1] == [1,1,1]
         let white = PrismPrimaryAuthoring.m3v(solved.insetRowMajor, [1, 1, 1])
@@ -52,12 +57,12 @@ final class PrismMathTests: XCTestCase {
 
     func testParseHLSLMatrixImport() {
         let hlsl = """
-        // PRISM_MATRICES_BEGIN
-        #define PRISM_DEFAULT_INSET float3x3( \\
-           0.722870501f,  0.215897356f,  0.061232142f, \\
-           0.085309256f,  0.816556990f,  0.098133754f, \\
-           0.063217175f,  0.172480004f,  0.764302821f)
-        """
+            // PRISM_MATRICES_BEGIN
+            #define PRISM_DEFAULT_INSET float3x3( \\
+               0.722870501f,  0.215897356f,  0.061232142f, \\
+               0.085309256f,  0.816556990f,  0.098133754f, \\
+               0.063217175f,  0.172480004f,  0.764302821f)
+            """
         let parsed = PrismPrimaryAuthoring.parseInsetMatrix(from: hlsl)
         XCTAssertNotNil(parsed)
         XCTAssertEqual(parsed?.count, 9)
@@ -121,6 +126,27 @@ final class PrismMathTests: XCTestCase {
         XCTAssertEqual(tungsten.y, 0.3495, accuracy: 5e-4)
     }
 
+    // MARK: - Shader source
+
+    /// The runtime compiler silently drops warnings, so promote them to errors to keep the shader clean.
+    func testShaderSourceCompilesWithoutWarnings() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "PrismShaders", withExtension: "metal"))
+        let strictHeader = """
+            using namespace metal;
+            #pragma clang diagnostic error "-Wall"
+            #pragma clang diagnostic error "-Wextra"
+            """
+        let source = try String(contentsOf: url, encoding: .utf8)
+            .replacingOccurrences(of: "using namespace metal;", with: strictHeader)
+        XCTAssertTrue(source.contains(strictHeader))
+
+        let options = MTLCompileOptions()
+        options.mathMode = .safe
+        options.mathFloatingPointFunctions = .precise
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        XCTAssertNoThrow(try device.makeLibrary(source: source, options: options))
+    }
+
     // MARK: - Uniform ABI & settings
 
     func testUniformLayoutMatchesMetal() {
@@ -175,7 +201,8 @@ final class PrismMathTests: XCTestCase {
     }
 
     func testInsertingCaptureDeduplicatesAndStaysNewestFirst() {
-        let old = record(secondsAgo: 20), new = record(secondsAgo: 0)
+        let old = record(secondsAgo: 20)
+        let new = record(secondsAgo: 0)
         var records = [old]
         records.insertNewestFirst(new)
         records.insertNewestFirst(new)
@@ -208,6 +235,7 @@ final class PrismMathTests: XCTestCase {
 
         // At 1.1× the photo is still shorter than the canvas, so it stays vertically centered.
         let slight = PhotoZoom.identity.zoomed(to: 1.1, around: center, canvas: canvas, imageAspect: 0.75)
-        XCTAssertEqual(slight.panned(by: CGSize(width: 0, height: 50), canvas: canvas, imageAspect: 0.75).offset.height, 0)
+        let nudged = slight.panned(by: CGSize(width: 0, height: 50), canvas: canvas, imageAspect: 0.75)
+        XCTAssertEqual(nudged.offset.height, 0)
     }
 }

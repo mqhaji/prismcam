@@ -7,8 +7,10 @@ import UniformTypeIdentifiers
 ///
 /// Laid out like the Photos editor: the photo owns all space above a fixed-height
 /// `PhotosStyleEditorDock`, so nothing ever covers or resizes it while a control is adjusted.
-public struct DevelopView: View {
-    @Binding public var records: [CapturedPhotoRecord]
+///
+/// Always pushed onto `GalleryView`'s `NavigationStack`, which provides the Back button.
+struct DevelopView: View {
+    @Binding private var records: [CapturedPhotoRecord]
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedRecord: CapturedPhotoRecord?
@@ -45,25 +47,20 @@ public struct DevelopView: View {
     /// Current off-main Flight-First Oklab solve (cache misses only).
     @State private var resolveTask: Task<Void, Never>?
 
-    /// True when pushed inside an existing `NavigationStack` (e.g. `GalleryView`),
-    /// so the system Back button is used instead of a wrapping stack + Close button.
-    private let embeddedInNavigation: Bool
     /// A DNG imported from Files to develop when no saved record is selected.
     private let importedDNGURL: URL?
 
     private let rawProcessor = RAWProcessor()
     private let photoExporter = PhotoExporter()
 
-    public init(
+    init(
         records: Binding<[CapturedPhotoRecord]>,
         initialRecord: CapturedPhotoRecord?,
         defaultSettings: PrismSettings,
-        importedDNGURL: URL? = nil,
-        embeddedInNavigation: Bool = false
+        importedDNGURL: URL? = nil
     ) {
         self._records = records
         self.importedDNGURL = importedDNGURL
-        self.embeddedInNavigation = embeddedInNavigation
         self._selectedRecord = State(initialValue: initialRecord)
         let startSettings = initialRecord?.settings ?? defaultSettings
         self._settings = State(initialValue: startSettings)
@@ -76,48 +73,12 @@ public struct DevelopView: View {
         )
     }
 
-    public var body: some View {
-        if embeddedInNavigation {
-            labContent
-        } else {
-            NavigationStack {
-                labContent
-            }
-        }
-    }
+    // MARK: - Layout
 
-    private var effectiveMode: PreviewDisplayMode {
-        previewMode.effective(for: settings)
-    }
-
-    /// Mode actually drawn: `effectiveMode`, except SDR while the photo is held to compare.
-    private var renderedMode: PreviewDisplayMode {
-        isComparingSDR ? .sdr : effectiveMode
-    }
-
-    /// Hold-to-compare only applies to the unzoomed HDR photo, where a drag has no other meaning.
-    private var canCompareSDR: Bool {
-        effectiveMode == .hdr && !zoom.isZoomed && !isPinching
-    }
-
-    private var isComparingSDR: Bool {
-        isHoldingSDRPreview && canCompareSDR
-    }
-
-    private var isSDROnly: Bool {
-        PreviewDisplayMode.isSDROnly(settings)
-    }
-
-    private var labContent: some View {
+    var body: some View {
         VStack(spacing: 0) {
             photoCanvas
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // The gallery grid already handles photo navigation when embedded, so the strip
-            // only appears standalone; otherwise its height goes to the photo.
-            if !embeddedInNavigation && records.count > 1 {
-                filmstrip
-            }
 
             PhotosStyleEditorDock(settings: $settings, resolvedMatrices: resolvedMatrices)
                 .disabled(!hasPhoto)
@@ -129,11 +90,6 @@ public struct DevelopView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.black, for: .navigationBar)
         .toolbar {
-            if !embeddedInNavigation {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                }
-            }
             ToolbarItem(placement: .principal) {
                 previewModePicker
             }
@@ -190,7 +146,12 @@ public struct DevelopView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The saved DNG, exported photo, and thumbnail are removed from PrismCam. Copies already saved to Photos are not affected.")
+            Text(
+                """
+                The saved DNG, exported photo, and thumbnail are removed from PrismCam. \
+                Copies already saved to Photos are not affected.
+                """
+            )
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -209,13 +170,28 @@ public struct DevelopView: View {
         }
     }
 
-    private var rawDemosaicTrigger: String {
-        Self.rawDemosaicKey(settings)
+    // MARK: - Preview Mode
+
+    private var effectiveMode: PreviewDisplayMode {
+        previewMode.effective(for: settings)
     }
 
-    /// The settings `CIRAWFilter` consumes; any change requires a re-demosaic.
-    private static func rawDemosaicKey(_ settings: PrismSettings) -> String {
-        "\(settings.luminanceNoiseReduction)|\(settings.colorNoiseReduction)|\(settings.lensCorrectionEnabled)|\(settings.highlightRecoveryEnabled)"
+    /// Mode actually drawn: `effectiveMode`, except SDR while the photo is held to compare.
+    private var renderedMode: PreviewDisplayMode {
+        isComparingSDR ? .sdr : effectiveMode
+    }
+
+    /// Hold-to-compare only applies to the unzoomed HDR photo, where a drag has no other meaning.
+    private var canCompareSDR: Bool {
+        effectiveMode == .hdr && !zoom.isZoomed && !isPinching
+    }
+
+    private var isComparingSDR: Bool {
+        isHoldingSDRPreview && canCompareSDR
+    }
+
+    private var isSDROnly: Bool {
+        PreviewDisplayMode.isSDROnly(settings)
     }
 
     /// Shows the effective mode (SDR when settings carry no HDR headroom) while storing the user's choice.
@@ -504,7 +480,8 @@ public struct DevelopView: View {
         SpatialTapGesture(count: 2)
             .onEnded { value in
                 withAnimation(.snappy(duration: 0.3)) {
-                    zoom = zoom.isZoomed
+                    zoom =
+                        zoom.isZoomed
                         ? .identity
                         : zoom.zoomed(
                             to: PhotoZoom.doubleTapScale,
@@ -521,6 +498,8 @@ public struct DevelopView: View {
         pinchStartZoom = nil
         appliedPanTranslation = nil
     }
+
+    // MARK: - Empty State
 
     private var emptyState: some View {
         VStack(spacing: 12) {
@@ -543,26 +522,7 @@ public struct DevelopView: View {
         }
     }
 
-    private var filmstrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(records) { rec in
-                    Button {
-                        selectRecord(rec)
-                    } label: {
-                        FilmstripThumbnail(record: rec)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .stroke(selectedRecord?.id == rec.id ? Color.yellow : Color.clear, lineWidth: 2)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 14)
-        }
-        .frame(height: 52)
-    }
+    // MARK: - Split Comparison
 
     private func splitOverlay(width: CGFloat) -> some View {
         ZStack(alignment: .top) {
@@ -594,6 +554,8 @@ public struct DevelopView: View {
         }
     }
 
+    // MARK: - Content Loading
+
     private func loadInitialContentIfNeeded() {
         guard !didLoadInitialContent else {
             resumeDecodeIfNeeded()
@@ -623,29 +585,6 @@ public struct DevelopView: View {
         }
     }
 
-    private func deleteSelectedRecord() {
-        guard let record = selectedRecord else { return }
-        let ids: Set<UUID> = [record.id]
-        Task {
-            let remaining = await Task.detached(priority: .userInitiated) {
-                GalleryStore.shared.delete(ids: ids)
-            }.value
-            records = remaining
-            if embeddedInNavigation {
-                dismiss()
-            } else if let next = remaining.first {
-                selectRecord(next)
-            } else {
-                decodeTask?.cancel()
-                decodeTask = nil
-                isDecoding = false
-                selectedRecord = nil
-                activeDNGData = nil
-                linearPreviewTexture = nil
-            }
-        }
-    }
-
     private func selectRecord(_ record: CapturedPhotoRecord) {
         selectedRecord = record
         activeImportURL = nil
@@ -656,6 +595,20 @@ public struct DevelopView: View {
         settings = record.settings
         scheduleResolve(record.settings.flight)
         scheduleDecode(.record(record))
+    }
+
+    // MARK: - RAW Decode
+
+    private var rawDemosaicTrigger: String {
+        Self.rawDemosaicKey(settings)
+    }
+
+    /// The settings `CIRAWFilter` consumes; any change requires a re-demosaic.
+    private static func rawDemosaicKey(_ settings: PrismSettings) -> String {
+        """
+        \(settings.luminanceNoiseReduction)|\(settings.colorNoiseReduction)|\
+        \(settings.lensCorrectionEnabled)|\(settings.highlightRecoveryEnabled)
+        """
     }
 
     /// Where the DNG bytes for a decode come from. Disk reads always happen off the main thread.
@@ -718,7 +671,7 @@ public struct DevelopView: View {
 
             // Read settings after any wait / load so the latest values are used.
             let decodeSettings = settings
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<DecodedPreviewTexture, any Error> in
+            let result: Result<DecodedPreviewTexture, any Error> = await Task.detached(priority: .userInitiated) {
                 do {
                     // 0.35× (~1410 px wide on a 12 MP sensor) still exceeds the 1170 px iPhone 13 Pro
                     // screen; half-float keeps the preview unbounded at a quarter of the old bandwidth.
@@ -751,6 +704,8 @@ public struct DevelopView: View {
         }
     }
 
+    // MARK: - Prism Matrices
+
     /// Applies cached / default Prism matrices immediately; runs the Oklab LM solver off the main
     /// thread on a cache miss. Solves are serialized so dragging a Flight slider never piles up work.
     private func scheduleResolve(_ flight: PrismFlightSettings) {
@@ -769,6 +724,8 @@ public struct DevelopView: View {
             resolvedMatrices = resolved
         }
     }
+
+    // MARK: - Export & Delete
 
     private func reExportToPhotos() {
         guard let dng = activeDNGData else { return }
@@ -840,6 +797,18 @@ public struct DevelopView: View {
             }
         }
     }
+
+    private func deleteSelectedRecord() {
+        guard let record = selectedRecord else { return }
+        let ids: Set<UUID> = [record.id]
+        Task {
+            let remaining = await Task.detached(priority: .userInitiated) {
+                GalleryStore.shared.delete(ids: ids)
+            }.value
+            records = remaining
+            dismiss()
+        }
+    }
 }
 
 // MARK: - Zoomable Preview
@@ -883,38 +852,6 @@ private struct ZoomablePhotoPreview: View, @MainActor Animatable {
 /// (`waitUntilCompleted`) before it is wrapped, and it is only ever read afterwards.
 private struct DecodedPreviewTexture: @unchecked Sendable {
     let texture: MTLTexture
-}
-
-// MARK: - Filmstrip Thumbnail
-
-/// Filmstrip cell that never touches disk in `body`: shows the in-memory cached thumbnail
-/// instantly, otherwise loads + decodes it on a background task.
-private struct FilmstripThumbnail: View {
-    let record: CapturedPhotoRecord
-
-    @State private var image: UIImage?
-
-    var body: some View {
-        // The cache is authoritative (invalidated + re-seeded on re-export); `image` covers evictions.
-        let shown = GalleryStore.shared.cachedThumbnail(for: record) ?? image
-        ZStack {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.white.opacity(0.1))
-            if let shown {
-                Image(uiImage: shown)
-                    .resizable()
-                    .scaledToFill()
-            }
-        }
-        .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .task(id: record) {
-            let loaded = await GalleryStore.shared.loadThumbnail(for: record)
-            if !Task.isCancelled {
-                image = loaded
-            }
-        }
-    }
 }
 
 // MARK: - Content Swipe-Back

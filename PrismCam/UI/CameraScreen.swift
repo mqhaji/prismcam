@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 
-public struct CameraScreen: View {
+struct CameraScreen: View {
     @StateObject private var camera = CameraManager()
     @State private var settings: PrismSettings = PrismSettings.loadSaved()
     @State private var resolvedMatrices: PrismResolvedMatrices = PrismPrimaryAuthoring.resolve(.prismDefault)
@@ -13,7 +13,7 @@ public struct CameraScreen: View {
 
     @State private var showPrismSheet = false
     @State private var showGallery = false
-    @State private var showGrid = true
+    @AppStorage("com.prismcam.showGrid") private var showGrid = true
     @State private var showHDRHighlights = false
     @State private var previewMode: PreviewDisplayMode = .hdr
     @State private var splitPosition: Float = 0.5
@@ -34,9 +34,7 @@ public struct CameraScreen: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init() {}
-
-    public var body: some View {
+    var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
@@ -108,7 +106,7 @@ public struct CameraScreen: View {
         .onChange(of: recentRecords) { _, _ in
             refreshLatestThumbnail()
         }
-        .onChange(of: camera.isAEAFocked) { _, isLocked in
+        .onChange(of: camera.isAEAFLocked) { _, isLocked in
             // Unlocked by the pill or a lens switch (a tap elsewhere has already moved the reticle).
             if !isLocked && isReticlePinned {
                 hideFocusReticle()
@@ -122,14 +120,18 @@ public struct CameraScreen: View {
                 initialRecordID: recentRecords.newest?.id
             )
         }
-        .alert("Camera Notice", isPresented: Binding(
-            get: { camera.lastErrorMessage != nil },
-            set: { if !$0 { camera.lastErrorMessage = nil } }
-        )) {
+        .alert("Camera Notice", isPresented: isShowingError) {
             Button("OK", role: .cancel) { camera.lastErrorMessage = nil }
         } message: {
             Text(camera.lastErrorMessage ?? "")
         }
+    }
+
+    private var isShowingError: Binding<Bool> {
+        Binding(
+            get: { camera.lastErrorMessage != nil },
+            set: { if !$0 { camera.lastErrorMessage = nil } }
+        )
     }
 
     // MARK: - Main Camera Layout
@@ -138,8 +140,7 @@ public struct CameraScreen: View {
         VStack(spacing: 0) {
             topBar
                 .padding(.horizontal, 14)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
+                .padding(.vertical, 2)
 
             // Live 4:3 EDR Metal Prism Viewfinder
             GeometryReader { geo in
@@ -185,7 +186,7 @@ public struct CameraScreen: View {
 
                     // AE/AF lock + status toast (developing / saved metrics) on top, lenses at the bottom
                     VStack(spacing: 8) {
-                        if camera.isAEAFocked {
+                        if camera.isAEAFLocked {
                             aeafLockPill
                                 .transition(.opacity)
                         }
@@ -201,7 +202,7 @@ public struct CameraScreen: View {
                         }
                         Spacer()
                         if effectiveMode != .sdr && showHDRHighlights {
-                            Text("HDR >1.0 Highlight Overlay")
+                            Text("HDR Highlight Map")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.pink)
                                 .padding(.horizontal, 10)
@@ -215,7 +216,7 @@ public struct CameraScreen: View {
                     }
                     .padding(.vertical, 10)
                     .animation(.easeInOut(duration: 0.2), value: camera.statusBanner)
-                    .animation(.easeInOut(duration: 0.2), value: camera.isAEAFocked)
+                    .animation(.easeInOut(duration: 0.2), value: camera.isAEAFLocked)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
@@ -233,104 +234,110 @@ public struct CameraScreen: View {
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 8) {
-            // RAW capture mode badge
+        HStack(spacing: 6) {
             Button {
-                settings.captureMode = (settings.captureMode == .bayerRAW) ? .linearProRAW : .bayerRAW
+                camera.cycleFlashMode()
             } label: {
-                HStack(spacing: 4) {
+                Image(systemName: flashIconName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(camera.flashMode == .off ? .white : .yellow)
+                    .topBarCircle()
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Flash")
+            .accessibilityValue(flashModeName)
+
+            // Shows the format actually in use, which can differ from the choice if unsupported.
+            Menu {
+                Picker("Capture Source", selection: $settings.captureMode) {
+                    ForEach(RAWCaptureMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
                     Circle()
                         .fill(camera.telemetry.isRAWActive ? Color.green : Color.orange)
                         .frame(width: 6, height: 6)
                     Text(camera.telemetry.rawFormatLabel)
-                        .font(.caption2.weight(.semibold))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .foregroundStyle(.white)
+                .topBarPill()
             }
-            .buttonStyle(.plain)
+            .accessibilityLabel("Capture source")
+            .accessibilityValue(camera.telemetry.rawFormatLabel)
 
-            // HDR / SDR preview pill: switches cleanly between .hdr and .sdr (never leaves split active in SDR)
+            // Quick HDR / SDR check; the full set of preview modes is in the menu.
             Button {
                 previewMode = (previewMode == .sdr) ? .hdr : .sdr
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: effectiveMode == .sdr ? "sun.min" : "sparkles")
-                        .font(.caption2)
-                    if effectiveMode == .sdr {
-                        Text("SDR γ2.2")
-                            .font(.caption2.weight(.semibold))
-                    } else {
-                        Text(String(format: "HDR +%.2f EV", settings.hdrPeakStops))
-                            .font(.caption2.weight(.semibold))
-                    }
-                }
+                Text(
+                    effectiveMode == .sdr
+                        ? "SDR \(sdrTransferLabel)"
+                        : String(format: "HDR +%.2f EV", settings.hdrPeakStops)
+                )
                 .foregroundStyle(effectiveMode == .sdr ? .white : .yellow)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.12), in: Capsule())
+                .topBarPill()
             }
             .buttonStyle(.plain)
             .disabled(isSDROnly)
             .accessibilityLabel(effectiveMode == .sdr ? "SDR preview" : "HDR preview")
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            // Labeled viewfinder comparison & HDR overlay options (no cryptic unnamed icons)
             Menu {
-                Button {
-                    previewMode = (previewMode == .split) ? .hdr : .split
-                } label: {
-                    Label(
-                        effectiveMode == .split ? "Exit SDR | HDR Split" : "SDR | HDR Split View",
-                        systemImage: effectiveMode == .split ? "checkmark.circle.fill" : "rectangle.split.2x1"
-                    )
+                Picker("Preview", selection: previewModeBinding) {
+                    ForEach(PreviewDisplayMode.allCases) { mode in
+                        Text(mode.menuTitle).tag(mode)
+                    }
                 }
+                .pickerStyle(.inline)
                 .disabled(isSDROnly)
 
-                Button {
-                    showHDRHighlights.toggle()
-                } label: {
-                    Label(
-                        zebraActive ? "Hide HDR > 1.0 Map" : "Show HDR > 1.0 Map",
-                        systemImage: zebraActive ? "checkmark.circle.fill" : "sun.max"
-                    )
+                Section("Overlays") {
+                    Toggle("Grid", systemImage: "grid", isOn: $showGrid)
+                    Toggle("HDR Highlight Map", systemImage: "sun.max", isOn: $showHDRHighlights)
+                        .disabled(effectiveMode == .sdr)
                 }
-                .disabled(effectiveMode == .sdr)
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle((effectiveMode == .split || zebraActive) ? .yellow : .white.opacity(0.85))
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity((effectiveMode == .split || zebraActive) ? 0.2 : 0.08), in: Circle())
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle((effectiveMode == .split || zebraActive) ? .yellow : .white)
+                    .topBarCircle()
             }
-            .disabled(isSDROnly)
-            .opacity(isSDROnly ? 0.35 : 1.0)
-            .accessibilityLabel("Preview options")
-
-            // Grid toggle
-            Button {
-                showGrid.toggle()
-            } label: {
-                Image(systemName: "grid")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(showGrid ? .yellow : .white.opacity(0.7))
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.08), in: Circle())
-            }
-
-            // Flash cycle
-            Button {
-                camera.cycleFlashMode()
-            } label: {
-                Image(systemName: flashIconName)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(camera.flashMode == .on ? .yellow : .white.opacity(0.85))
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(0.08), in: Circle())
-            }
+            .accessibilityLabel("View options")
         }
+    }
+
+    private var sdrTransferLabel: String {
+        settings.sdrTransferFunction == .sRGB ? "sRGB" : "γ2.2"
+    }
+
+    private var flashModeName: String {
+        switch camera.flashMode {
+        case .auto: return "Auto"
+        case .on: return "On"
+        default: return "Off"
+        }
+    }
+
+    private var flashIconName: String {
+        switch camera.flashMode {
+        case .off: return "bolt.slash"
+        case .auto: return "bolt.badge.automatic"
+        case .on: return "bolt.fill"
+        @unknown default: return "bolt.slash"
+        }
+    }
+
+    // MARK: - Preview Mode
+
+    /// Shows the effective mode (SDR when settings carry no HDR headroom) while storing the user's choice.
+    private var previewModeBinding: Binding<PreviewDisplayMode> {
+        Binding(
+            get: { effectiveMode },
+            set: { previewMode = $0 }
+        )
     }
 
     private var effectiveMode: PreviewDisplayMode {
@@ -344,6 +351,8 @@ public struct CameraScreen: View {
     private var zebraActive: Bool {
         effectiveMode != .sdr && showHDRHighlights
     }
+
+    // MARK: - Captures
 
     /// Re-reads the saved captures off the main thread. `onChange(of: recentRecords)` then refreshes
     /// the thumbnail if anything differs.
@@ -396,6 +405,8 @@ public struct CameraScreen: View {
         }
     }
 
+    // MARK: - Session & Matrices
+
     /// Restarts capture after the Gallery closes, only if the camera screen is actually visible.
     /// `start` is idempotent (the session queue skips `startRunning` when already running).
     private func resumeCameraIfVisible() {
@@ -422,35 +433,24 @@ public struct CameraScreen: View {
         }
     }
 
+    // MARK: - Bottom Control Deck
+
     private var hasExposureBias: Bool {
         abs(camera.exposureBiasEV) > 0.05
     }
 
-    private var flashIconName: String {
-        switch camera.flashMode {
-        case .off: return "bolt.slash"
-        case .auto: return "bolt.badge.automatic"
-        case .on: return "bolt.fill"
-        @unknown default: return "bolt.slash"
-        }
-    }
-
-    // MARK: - Bottom Control Deck
-
     private var bottomControlDeck: some View {
-        VStack(spacing: 12) {
-            // Telemetry readout
-            HStack(spacing: 12) {
+        VStack(spacing: 14) {
+            // Live exposure readout
+            HStack(spacing: 14) {
                 Text("ISO \(Int(camera.telemetry.iso))")
                 Text(camera.telemetry.shutterDisplay)
                 if camera.telemetry.is10BitPreview {
-                    Text("10-BIT HLG")
-                        .foregroundStyle(.cyan)
+                    Text("10-bit HLG")
                 }
-                Text(settings.sdrTransferFunction == .sRGB ? "sRGB" : "γ2.2")
-                    .foregroundStyle(.mint)
+                Text("SDR \(sdrTransferLabel)")
             }
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.7))
 
             // Exposure compensation (great for RAW ETTR); the value resets to 0 when tapped
@@ -461,13 +461,14 @@ public struct CameraScreen: View {
                 Slider(
                     value: Binding(
                         get: { Double(camera.exposureBiasEV) },
-                        set: { camera.setExposureBias(Float($0)) }
+                        set: { camera.setExposureBias(Float(($0 * 10).rounded() / 10)) }
                     ),
                     in: -3.0...3.0,
-                    step: 0.1
-                )
-                .tint(.yellow)
-                .accessibilityLabel("Exposure compensation")
+                    neutralValue: 0
+                ) {
+                    Text("Exposure compensation")
+                }
+                .accessibilityValue(String(format: "%+.1f EV", camera.exposureBiasEV))
                 Button {
                     camera.setExposureBias(0)
                 } label: {
@@ -563,7 +564,7 @@ public struct CameraScreen: View {
                     }
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -674,6 +675,8 @@ public struct CameraScreen: View {
         }
     }
 
+    // MARK: - Focus & Shutter Feedback
+
     /// Marks the focus point: briefly for a tap, or until unlocked when `pinned` by an AE/AF lock.
     private func showFocusReticle(at point: CGPoint, pinned: Bool) {
         reticleTask?.cancel()
@@ -710,6 +713,8 @@ public struct CameraScreen: View {
         }
     }
 
+    // MARK: - Permission
+
     private var permissionDeniedView: some View {
         VStack(spacing: 16) {
             Image(systemName: "camera.fill")
@@ -717,11 +722,13 @@ public struct CameraScreen: View {
                 .foregroundStyle(.yellow)
             Text("Camera Access Required")
                 .font(.title3.bold())
-            Text("PrismCam needs camera access to capture pure RAW sensor data and process it through Prism tonemapping.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+            Text(
+                "PrismCam needs camera access to capture pure RAW sensor data and process it through Prism tonemapping."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
@@ -731,5 +738,28 @@ public struct CameraScreen: View {
             .tint(.yellow)
             .foregroundStyle(.black)
         }
+    }
+}
+
+// MARK: - Top Bar Styling
+
+extension View {
+    /// 34 pt round control with a 44 pt touch target.
+    fileprivate func topBarCircle() -> some View {
+        frame(width: 34, height: 34)
+            .background(Color.white.opacity(0.12), in: Circle())
+            .frame(height: 44)
+            .contentShape(Rectangle().inset(by: -5))
+    }
+
+    /// Compact text pill with a 44 pt tall touch target.
+    fileprivate func topBarPill() -> some View {
+        font(.footnote.weight(.semibold).monospacedDigit())
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(Color.white.opacity(0.12), in: Capsule())
+            .frame(height: 44)
+            .contentShape(Rectangle())
     }
 }

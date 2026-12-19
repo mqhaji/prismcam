@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+// MARK: - Routes
+
 /// Navigation destinations inside the gallery's `NavigationStack`.
 enum GalleryRoute: Hashable {
     /// Develop a saved capture in the RAW Lab.
@@ -10,11 +12,13 @@ enum GalleryRoute: Hashable {
     case importedDNG(URL)
 }
 
+// MARK: - Gallery
+
 /// Full-screen dark-room grid of saved Prism captures with RAW Lab navigation,
 /// native sharing of the exact exported files, and single / multi-select delete.
-public struct GalleryView: View {
-    @Binding public var records: [CapturedPhotoRecord]
-    public let defaultSettings: PrismSettings
+struct GalleryView: View {
+    @Binding private var records: [CapturedPhotoRecord]
+    private let defaultSettings: PrismSettings
 
     @Environment(\.dismiss) private var dismiss
 
@@ -32,7 +36,7 @@ public struct GalleryView: View {
 
     /// - Parameter initialRecordID: Photo to open on top of the grid, like tapping the Camera app's
     ///   thumbnail; its Back button leads to the grid. `nil` opens the grid (or empty state) itself.
-    public init(
+    init(
         records: Binding<[CapturedPhotoRecord]>,
         defaultSettings: PrismSettings,
         initialRecordID: UUID? = nil
@@ -47,7 +51,7 @@ public struct GalleryView: View {
         records.sorted { $0.date < $1.date }
     }
 
-    public var body: some View {
+    var body: some View {
         NavigationStack(path: $path) {
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -103,14 +107,22 @@ public struct GalleryView: View {
             isPresented: $showDeleteConfirmation,
             titleVisibility: .visible
         ) {
-            Button(pendingDeleteIDs.count == 1 ? "Delete Photo" : "Delete \(pendingDeleteIDs.count) Photos", role: .destructive) {
+            Button(
+                pendingDeleteIDs.count == 1 ? "Delete Photo" : "Delete \(pendingDeleteIDs.count) Photos",
+                role: .destructive
+            ) {
                 performDelete(ids: pendingDeleteIDs)
             }
             Button("Cancel", role: .cancel) {
                 pendingDeleteIDs = []
             }
         } message: {
-            Text("The saved DNG, exported photo, and thumbnail are removed from PrismCam. Copies already saved to Photos are not affected.")
+            Text(
+                """
+                The saved DNG, exported photo, and thumbnail are removed from PrismCam. \
+                Copies already saved to Photos are not affected.
+                """
+            )
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -265,7 +277,7 @@ public struct GalleryView: View {
 
             Spacer()
 
-            Text(selection.isEmpty ? "Select Items" : "\(selection.count) Selected")
+            Text(selectionTitle)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
 
@@ -296,16 +308,14 @@ public struct GalleryView: View {
             DevelopView(
                 records: $records,
                 initialRecord: records.first(where: { $0.id == id }),
-                defaultSettings: defaultSettings,
-                embeddedInNavigation: true
+                defaultSettings: defaultSettings
             )
         case .importedDNG(let url):
             DevelopView(
                 records: $records,
                 initialRecord: nil,
                 defaultSettings: defaultSettings,
-                importedDNGURL: url,
-                embeddedInNavigation: true
+                importedDNGURL: url
             )
         }
     }
@@ -451,7 +461,10 @@ private struct GalleryTile: View {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 20, weight: .semibold))
                         .symbolRenderingMode(.palette)
-                        .foregroundStyle(isSelected ? Color.black : Color.white, isSelected ? Color.yellow : Color.clear)
+                        .foregroundStyle(
+                            isSelected ? Color.black : Color.white,
+                            isSelected ? Color.yellow : Color.clear
+                        )
                         .shadow(color: .black.opacity(0.5), radius: 2)
                         .padding(5)
                 }

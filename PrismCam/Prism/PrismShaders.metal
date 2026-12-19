@@ -7,9 +7,12 @@ using namespace metal;
 //  RenoDX helpers (Copyright (c) 2025-2026 Carlos Lopez Jr., MIT)
 // ============================================================================
 
-constant int CONTRAST_FUNCTION_ANCHORED = 0;
+// Mode values match the Swift enums in PrismConfig.swift:
+//   contrast function: 0 = anchored, 1 = pow
+//   shoulder:          0 = C-infinity rolloff, 1 = C-infinity Reinhard
+//   gamut target:      0 = off, 1 = BT.709, 2 = Display P3, 3 = BT.2020
+//   input gamut:       0 = off, 1 = CIE locus, 2 = BT.709, 3 = Display P3, 4 = BT.2020
 constant int CONTRAST_FUNCTION_POW = 1;
-constant int SHOULDER_CINFINITY_ROLLOFF = 0;
 constant int SHOULDER_CINFINITY_REINHARD = 1;
 constant int GAMUT_TARGET_OFF = 0;
 constant int GAMUT_TARGET_BT709 = 1;
@@ -18,8 +21,6 @@ constant int GAMUT_TARGET_BT2020 = 3;
 constant int INPUT_GAMUT_OFF = 0;
 constant int INPUT_GAMUT_CIE_LOCUS = 1;
 constant int INPUT_GAMUT_BT709 = 2;
-constant int INPUT_GAMUT_P3 = 3;
-constant int INPUT_GAMUT_BT2020 = 4;
 
 // Helper to construct column-major Metal float3x3 from row-major HLSL entries
 // so that `M * v` in MSL is mathematically identical to `mul(M, v)` in HLSL.
@@ -117,10 +118,6 @@ static inline PrismConfig unpackConfig(constant PrismUniforms& u) {
 }
 
 // MARK: - RenoDX Helpers
-
-static inline float3 copySign3(float3 magnitude, float3 sign_source) {
-    return as_type<float3>((as_type<uint3>(magnitude) & 0x7FFFFFFFu) | (as_type<uint3>(sign_source) & 0x80000000u));
-}
 
 static inline float zeroNaN1(float v) { return isnan(v) ? 0.0f : v; }
 
@@ -640,10 +637,7 @@ struct PreviewTransformUniforms {
     float  previewGain; // gain adjustment for live video preview matching
 };
 
-vertex QuadVertexOut fullscreenQuadVertex(
-    uint vertexID [[vertex_id]],
-    constant PreviewTransformUniforms& xform [[buffer(0)]]
-) {
+vertex QuadVertexOut fullscreenQuadVertex(uint vertexID [[vertex_id]]) {
     const float2 positions[4] = {
         float2(-1.0f, -1.0f),
         float2( 1.0f, -1.0f),

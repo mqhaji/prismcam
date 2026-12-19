@@ -9,9 +9,15 @@
 - **Stack:** Native Apple frameworks only (`SwiftUI`, `UIKit` interop where needed, `AVFoundation`, `Metal`, `MetalKit`, `CoreImage`, `ImageIO`, `Photos`, `simd`, `Accelerate`). Ask before adding third-party Swift packages.
 
 ### Architecture Layout
-- `PrismCam/Camera/` — `AVFoundation` capture session, lens switching, Bayer RAW / Linear ProRAW capture (`CameraManager.swift`), and 60fps Metal EDR preview (`EDRViewfinderView.swift`).
+- `PrismCam/PrismCamApp.swift` — App entry point.
+- `PrismCam/Camera/` — `AVFoundation` capture session, lens switching, Bayer RAW / Linear ProRAW capture (`CameraManager.swift`), and the 60fps Metal EDR viewfinder plus static RAW preview (`EDRViewfinderView.swift`).
 - `PrismCam/Imaging/` — Shared Metal compute/render pipelines (`PrismMetalEngine.swift`), linear `CIRAWFilter` demosaic (`RAWProcessor.swift`), color spaces (`ColorSpaceFactory.swift`), and 10-bit HEIC/JPEG + ISO 21496-1 RGB Gain Map export (`PhotoExporter.swift`).
-- `PrismCam/Prism/` — Prism tonemapping configuration/uniforms (`PrismConfig.swift`), primary authoring (`PrismPrimaryAuthoring.swift`), and Metal kernels (`PrismShaders.metal`).
+- `PrismCam/Prism/` — Prism settings/uniforms (`PrismConfig.swift`), primary authoring (`PrismPrimaryAuthoring.swift`), GPU white balance trim (`PrismWhiteBalance.swift`), and Metal kernels (`PrismShaders.metal`, bundled as a text resource and compiled at runtime).
+- `PrismCam/UI/`
+  - Camera: `CameraScreen.swift` (root screen), `PrismControlsSheet.swift` (live Prism controls), `PreviewDisplayMode.swift` (HDR / SDR / Split).
+  - Gallery: `GalleryView.swift` (grid, selection, sharing), `GalleryStore.swift` (`CapturedPhotoRecord` and on-disk captures).
+  - RAW Lab: `DevelopView.swift` (editor screen), `PhotosStyleEditorDock.swift` (control dock), `PhotosRulerDial.swift` (ruler and dial controls), `PhotoZoom.swift` (zoom/pan math), `ExportOptionsSheet.swift` (export settings, shared with the camera).
+- `PrismCamTests/` — Unit tests for Prism math, uniform layout, shader warnings, gallery order, and zoom (`PrismMathTests.swift`).
 
 ---
 
@@ -36,17 +42,55 @@
 
 ---
 
+## Coding Conventions & Formatting
+
+### Formatting & Linting
+- `.swift-format` (Swift) and `.editorconfig` (everything else) are the source of truth: 4-space indentation, 120 columns.
+- Run `make format` after editing Swift, and `make lint` before handing work over. Lint must report nothing; fix the code rather than adding `swift-format-ignore`.
+
+### File Organization & Naming
+- Name each file after its primary type, and add new files to `PrismCam.xcodeproj` by hand (the project does not use synchronized folders).
+- Keep views focused. Split out a component once it stands on its own or a file covers more than one concern.
+- Divide larger files with `// MARK: - Section`.
+- Remove dead code instead of keeping it for later.
+
+### Access Control
+- `PrismCam` is an app target: leave cross-file API implicitly `internal` and never write `public`. Tests use `@testable import`.
+- Make file-local types and members `private`. Use `fileprivate` only when sibling types in the same file need a member.
+- Expose observable state as `private(set)` unless another type really writes it.
+
+### Swift 6 Concurrency & State
+- `@MainActor` for UI and observable state; `Sendable` value types for data crossing actors.
+- `@unchecked Sendable` needs a lock, a serial queue, or completed GPU work behind it.
+- Keep a handle to long-running tasks, cancel superseded ones, and check `Task.isCancelled` after every `await` before writing state.
+- Never block the main thread (see **Concurrency & Permissions**).
+
+### SwiftUI & Apple HIG
+- Prefer native iOS 27 Liquid Glass toolbars, menus, and sheets over custom chrome.
+- Give toolbar and menu actions clear text labels. Use icon-only controls just for universally understood symbols, always with an `accessibilityLabel`.
+- Editing controls must never cover or resize the photo being edited.
+- Follow the gestures of Apple's Camera and Photos apps (tap to focus, hold to lock AE/AF, pinch and double-tap to zoom).
+
+### Metal & Shaders
+- Keep `PrismShaders.metal` a text resource (`explicitFileType = text`), compiled with `mathMode = .safe` and `.precise` functions.
+- Keep it free of `-Wall -Wextra` warnings. The runtime compiler drops warnings silently, so `testShaderSourceCompilesWithoutWarnings` promotes them to errors.
+- Any uniform struct change must be made in Swift and Metal together, stay byte-aligned, and be covered by the layout test.
+
+---
+
 ## Build & Verification
 
-- **Device compile check (required for Swift/Metal changes once `.xcodeproj` exists):**
+`make build` and `make test` run the checks below.
+
+- **Device compile check (required for Swift/Metal changes):**
   ```bash
   xcodebuild -project PrismCam.xcodeproj -scheme PrismCam -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
   ```
-- **Unit tests (when test target exists):**
+- **Unit tests:**
   ```bash
-  xcodebuild -project PrismCam.xcodeproj -scheme PrismCam -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
+  xcodebuild -project PrismCam.xcodeproj -scheme PrismCam -destination 'platform=iOS Simulator,name=iPhone 13 Pro' test
   ```
-  *(Or another installed iOS 27 simulator from `xcrun simctl list devices available`.)*
+  *(iPhone 13 Pro matches the minimum target hardware. Otherwise use another installed iOS 27 simulator from `xcrun simctl list devices available`.)*
 - **Simulator limitations:** Bayer RAW/ProRAW capture, multi-lens hardware switching, and physical EDR headroom cannot be verified in the Simulator. Always state clearly in verification summaries what was build/unit-tested vs. what requires on-device iPhone 13 Pro testing.
 
 ---
