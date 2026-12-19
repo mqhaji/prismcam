@@ -81,6 +81,12 @@ enum SDRTransferFunction: String, CaseIterable, Codable, Identifiable, Sendable 
     case sRGB
 
     var id: String { rawValue }
+
+    /// Curve name for compact labels.
+    var shortLabel: String {
+        self == .sRGB ? "sRGB" : "γ2.2"
+    }
+
     var displayName: String {
         switch self {
         case .gamma22ICC: return "Gamma 2.2 (ICC)"
@@ -104,35 +110,37 @@ enum SDRTransferFunction: String, CaseIterable, Codable, Identifiable, Sendable 
     }
 }
 
-enum ExportContainerFormat: String, CaseIterable, Codable, Identifiable, Sendable {
-    case heic10GainMap
-    case jpegGainMap
-    case heic10SDR
-    case jpegSDR
+/// Container of an exported photo, chosen separately for HDR and SDR exports.
+enum ExportFileFormat: String, CaseIterable, Codable, Identifiable, Sendable {
+    case heic10
+    case jpeg
 
     var id: String { rawValue }
     var displayName: String {
         switch self {
-        case .heic10GainMap: return "HEIC 10-bit + HDR"
-        case .jpegGainMap: return "JPEG + HDR Gain Map"
-        case .heic10SDR: return "HEIC 10-bit SDR"
-        case .jpegSDR: return "JPEG SDR"
+        case .heic10: return "HEIC 10-bit"
+        case .jpeg: return "JPEG"
         }
     }
 
-    var includesHDRGainMap: Bool {
+    var fileExtension: String {
         switch self {
-        case .heic10GainMap, .jpegGainMap: return true
-        case .heic10SDR, .jpegSDR: return false
+        case .heic10: return "heic"
+        case .jpeg: return "jpg"
         }
     }
 
-    var isHEIC: Bool {
-        switch self {
-        case .heic10GainMap, .heic10SDR: return true
-        case .jpegGainMap, .jpegSDR: return false
-        }
-    }
+    var isHEIC: Bool { self == .heic10 }
+}
+
+/// Which rendition an export carries.
+enum ExportDynamicRange: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// SDR base photo plus an ISO 21496-1 RGB gain map.
+    case hdr
+    /// SDR photo alone.
+    case sdr
+
+    var id: String { rawValue }
 }
 
 enum RAWCaptureMode: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -152,7 +160,7 @@ enum RAWCaptureMode: String, CaseIterable, Codable, Identifiable, Sendable {
 
 // MARK: - Flight-First Primary Authoring Parameters
 
-struct PrismFlightSettings: Codable, Equatable, Sendable {
+struct PrismFlightSettings: Codable, Hashable, Sendable {
     var gamut: PrismAuthoringGamut = .bt709
     var strength: Double = 1.0
     var rAtten: Double = 75.0
@@ -305,7 +313,8 @@ struct PrismSettings: Codable, Equatable, Sendable {
 
     // Export preferences
     var sdrTransferFunction: SDRTransferFunction = .gamma22ICC
-    var exportFormat: ExportContainerFormat = .heic10GainMap
+    var hdrExportFormat: ExportFileFormat = .heic10
+    var sdrExportFormat: ExportFileFormat = .jpeg
     var saveRawDNGToPhotos: Bool = false
     var compressionQuality: Float = 0.94
 
@@ -317,6 +326,24 @@ struct PrismSettings: Codable, Equatable, Sendable {
     /// Linear peak value relative to SDR diffuse white (1.0).
     var hdrPeakLinear: Float {
         max(1.0, exp2f(hdrPeakStops))
+    }
+
+    /// True when the HDR peak leaves meaningful headroom above SDR white.
+    var rendersHDR: Bool {
+        hdrPeakStops > 0.05
+    }
+
+    /// Rendition saved by the shutter, which has no per-photo HDR / SDR choice.
+    var defaultCaptureRange: ExportDynamicRange {
+        rendersHDR ? .hdr : .sdr
+    }
+
+    func exportFileFormat(for range: ExportDynamicRange) -> ExportFileFormat {
+        range == .hdr ? hdrExportFormat : sdrExportFormat
+    }
+
+    func includesHDRGainMap(for range: ExportDynamicRange) -> Bool {
+        range == .hdr && rendersHDR
     }
 
     static let prismRecommended = PrismSettings()
@@ -411,9 +438,33 @@ extension PrismSettings {
         whiteBalanceTempOffset = try value(.whiteBalanceTempOffset, whiteBalanceTempOffset)
         whiteBalanceTintOffset = try value(.whiteBalanceTintOffset, whiteBalanceTintOffset)
         sdrTransferFunction = try value(.sdrTransferFunction, sdrTransferFunction)
-        exportFormat = try value(.exportFormat, exportFormat)
+        let legacyFormats = try LegacyExportFormats(from: decoder)
+        hdrExportFormat = try value(.hdrExportFormat, legacyFormats.hdr ?? hdrExportFormat)
+        sdrExportFormat = try value(.sdrExportFormat, legacyFormats.sdr ?? sdrExportFormat)
         saveRawDNGToPhotos = try value(.saveRawDNGToPhotos, saveRawDNGToPhotos)
         compressionQuality = try value(.compressionQuality, compressionQuality)
+    }
+
+    /// Reads the single `exportFormat` key of older builds, which combined the container with HDR or SDR.
+    /// Decode-only: new files never contain it.
+    private struct LegacyExportFormats: Decodable {
+        private enum CodingKeys: String, CodingKey {
+            case exportFormat
+        }
+
+        var hdr: ExportFileFormat?
+        var sdr: ExportFileFormat?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            switch try container.decodeIfPresent(String.self, forKey: .exportFormat) {
+            case "heic10GainMap": hdr = .heic10
+            case "jpegGainMap": hdr = .jpeg
+            case "heic10SDR": sdr = .heic10
+            case "jpegSDR": sdr = .jpeg
+            default: break
+            }
+        }
     }
 }
 
@@ -454,7 +505,8 @@ extension PrismSettings {
         next.sdrOutputGamut = sdrOutputGamut
         next.hdrOutputGamut = hdrOutputGamut
         next.sdrTransferFunction = sdrTransferFunction
-        next.exportFormat = exportFormat
+        next.hdrExportFormat = hdrExportFormat
+        next.sdrExportFormat = sdrExportFormat
         next.saveRawDNGToPhotos = saveRawDNGToPhotos
         next.compressionQuality = compressionQuality
         self = next

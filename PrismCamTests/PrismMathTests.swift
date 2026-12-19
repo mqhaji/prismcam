@@ -1,9 +1,26 @@
+import CoreImage
+import ImageIO
 import Metal
+import MetalKit
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 import simd
 
 @testable import PrismCam
+
+/// Row-major views of the resolved matrices, as printed by prism_standalone.hlsl and authoring.js.
+extension PrismResolvedMatrices {
+    fileprivate var insetLowRowMajor: [Double] { rowMajor(insetLow) }
+    fileprivate var insetMidRowMajor: [Double] { rowMajor(midpoint.inset) }
+    fileprivate var insetHighRowMajor: [Double] { rowMajor(insetHigh) }
+    fileprivate var outsetMidRowMajor: [Double] { rowMajor(midpoint.outset) }
+    fileprivate var yWeightsMid: [Double] { (0..<3).map { midpoint.yWeights[$0] } }
+}
+
+private func rowMajor(_ matrix: simd_double3x3) -> [Double] {
+    (0..<3).flatMap { row in (0..<3).map { matrix[$0][row] } }
+}
 
 final class PrismMathTests: XCTestCase {
 
@@ -25,10 +42,6 @@ final class PrismMathTests: XCTestCase {
         0.248168346, 0.534817959, 0.217013696,
         0.187437208, 0.305461026, 0.507101766,
     ]
-
-    private func rowMajor(_ matrix: simd_double3x3) -> [Double] {
-        (0..<3).flatMap { row in (0..<3).map { matrix[$0][row] } }
-    }
 
     private func assertEqual(
         _ actual: [Double], _ expected: [Double], accuracy: Double, _ name: String,
@@ -58,13 +71,13 @@ final class PrismMathTests: XCTestCase {
             -0.139177176, 1.294197307, -0.155020130,
             -0.087061946, -0.261925217, 1.348987163,
         ]
-        assertEqual(resolved.outsetRowMajor, expectedOutset, accuracy: 1e-6, "outset")
-        assertEqual(resolved.yWeights, [0.198745886, 0.829186054, -0.027931941], accuracy: 1e-6, "yWeights")
+        assertEqual(resolved.outsetMidRowMajor, expectedOutset, accuracy: 1e-6, "outset")
+        assertEqual(resolved.yWeightsMid, [0.198745886, 0.829186054, -0.027931941], accuracy: 1e-6, "yWeights")
 
-        let product = PrismPrimaryAuthoring.m3mul(resolved.insetRowMajor, resolved.outsetRowMajor)
+        let product = PrismPrimaryAuthoring.m3mul(resolved.insetMidRowMajor, resolved.outsetMidRowMajor)
         assertEqual(product, PrismPrimaryAuthoring.identity3, accuracy: 1e-9, "inset * outset")
 
-        XCTAssertEqual(resolved.boundaryToeMarginPercent, 8.01, accuracy: 0.05)
+        XCTAssertEqual(resolved.midpoint.boundaryToeMarginPercent, 8.01, accuracy: 0.05)
     }
 
     /// `ResolveAttenuationInset`: quadratic from low to mid, linear from mid to high.
@@ -88,10 +101,7 @@ final class PrismMathTests: XCTestCase {
             assertEqual(rowMajor(formation.inset), inset, accuracy: accuracy, "inset at \(attenuation)")
         }
 
-        let midpoint = resolved.resolved(attenuation: 0.5)
-        XCTAssertEqual(rowMajor(midpoint.outset), resolved.outsetRowMajor)
-        XCTAssertEqual((0..<3).map { midpoint.yWeights[$0] }, resolved.yWeights)
-        XCTAssertEqual(midpoint.boundaryToeMarginPercent, resolved.boundaryToeMarginPercent)
+        XCTAssertEqual(resolved.resolved(attenuation: 0.5), resolved.midpoint)
     }
 
     func testEveryAttenuationInvertsAndPreservesWhite() {
@@ -379,44 +389,59 @@ final class PrismMathTests: XCTestCase {
         SIMD4(0.18, 0.18, 0.18, 1), SIMD4(8, 0.4, 0.2, 1), SIMD4(0.3, 0.5, 6, 1), SIMD4(0.5, 3, 0.25, 1),
     ]
 
-    /// Runs `sceneColors` through the export compute kernel.
-    private func tonemap(_ settings: PrismSettings, peak: Float, gamut: PrismGamutTarget) throws -> [SIMD3<Float>] {
+    private func blit(_ encode: (MTLBlitCommandEncoder) -> Void) throws {
+        let commands = try XCTUnwrap(PrismMetalEngine.shared.commandQueue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(commands.makeBlitCommandEncoder())
+        encode(encoder)
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        XCTAssertNil(commands.error)
+    }
+
+    /// Uploads row-major pixels into a private `.rgba32Float` texture.
+    private func makeTexture(_ pixels: [SIMD4<Float>], width: Int) throws -> MTLTexture {
         let engine = PrismMetalEngine.shared
-        let size = MTLSize(width: sceneColors.count, height: 1, depth: 1)
-        let length = sceneColors.count * MemoryLayout<SIMD4<Float>>.stride
-        let origin = MTLOrigin(x: 0, y: 0, z: 0)
+        let height = pixels.count / width
+        let rowLength = width * MemoryLayout<SIMD4<Float>>.stride
         let buffer = try XCTUnwrap(
-            engine.device.makeBuffer(bytes: sceneColors, length: length, options: .storageModeShared))
-        let input = try engine.makeFloatTexture(width: size.width, height: 1)
-
-        func blit(_ encode: (MTLBlitCommandEncoder) -> Void) throws {
-            let commands = try XCTUnwrap(engine.commandQueue.makeCommandBuffer())
-            let encoder = try XCTUnwrap(commands.makeBlitCommandEncoder())
-            encode(encoder)
-            encoder.endEncoding()
-            commands.commit()
-            commands.waitUntilCompleted()
-            XCTAssertNil(commands.error)
-        }
-
+            engine.device.makeBuffer(bytes: pixels, length: rowLength * height, options: .storageModeShared))
+        let texture = try engine.makeFloatTexture(width: width, height: height)
         try blit {
             $0.copy(
-                from: buffer, sourceOffset: 0, sourceBytesPerRow: length, sourceBytesPerImage: length,
-                sourceSize: size, to: input, destinationSlice: 0, destinationLevel: 0, destinationOrigin: origin)
+                from: buffer, sourceOffset: 0, sourceBytesPerRow: rowLength, sourceBytesPerImage: rowLength * height,
+                sourceSize: MTLSize(width: width, height: height, depth: 1),
+                to: texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
         }
-        let output = try engine.runPrismCompute(
-            inputTexture: input,
+        return texture
+    }
+
+    /// Reads back a `.rgba32Float` texture as row-major pixels.
+    private func pixels(of texture: MTLTexture) throws -> [SIMD4<Float>] {
+        let count = texture.width * texture.height
+        let rowLength = texture.width * MemoryLayout<SIMD4<Float>>.stride
+        let buffer = try XCTUnwrap(
+            texture.device.makeBuffer(length: rowLength * texture.height, options: .storageModeShared))
+        try blit {
+            $0.copy(
+                from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1),
+                to: buffer, destinationOffset: 0, destinationBytesPerRow: rowLength,
+                destinationBytesPerImage: rowLength * texture.height)
+        }
+        let start = buffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        return Array(UnsafeBufferPointer(start: start, count: count))
+    }
+
+    /// Runs `sceneColors` through the export compute kernel.
+    private func tonemap(_ settings: PrismSettings, peak: Float, gamut: PrismGamutTarget) throws -> [SIMD3<Float>] {
+        let output = try PrismMetalEngine.shared.runPrismCompute(
+            inputTexture: makeTexture(sceneColors, width: sceneColors.count),
             uniforms: PrismUniforms(
                 settings: settings, resolved: PrismPrimaryAuthoring.resolve(settings.flight),
                 peakLinear: peak, outputGamut: gamut),
             outputPixelFormat: .rgba32Float)
-        try blit {
-            $0.copy(
-                from: output, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: size,
-                to: buffer, destinationOffset: 0, destinationBytesPerRow: length, destinationBytesPerImage: length)
-        }
-        let pixels = buffer.contents().assumingMemoryBound(to: SIMD4<Float>.self)
-        return (0..<sceneColors.count).map { SIMD3(pixels[$0].x, pixels[$0].y, pixels[$0].z) }
+        return try pixels(of: output).map { SIMD3($0.x, $0.y, $0.z) }
     }
 
     /// Reference values come from running prism_standalone.hlsl v1.1.0 with the recommended curve.
@@ -495,6 +520,90 @@ final class PrismMathTests: XCTestCase {
         }
     }
 
+    // MARK: - HDR statistics
+
+    /// Deterministic colors spread over -0.5...6, so every size has pixels on both sides of SDR white.
+    private func syntheticPixels(count: Int) -> [SIMD4<Float>] {
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next() -> Float {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Float(state >> 40) / Float(1 << 24) * 6.5 - 0.5
+        }
+        return (0..<count).map { _ in SIMD4(next(), next(), next(), 1) }
+    }
+
+    /// Scalar version of `computeHDRStatsKernel`, visiting the same every-4th-pixel grid.
+    private func referenceMetrics(_ pixels: [SIMD4<Float>], width: Int) -> HDRFrameMetrics {
+        var (above, total, maxPeak) = (0, 0, UInt32(10000))
+        for y in stride(from: 0, to: pixels.count / width, by: 4) {
+            for x in stride(from: 0, to: width, by: 4) {
+                let color = pixels[y * width + x]
+                let peak = max(color.x, color.y, color.z)
+                total += 1
+                above += peak > 1.02 ? 1 : 0
+                maxPeak = max(maxPeak, UInt32(min(max(peak, 0), 64) * 10000))
+            }
+        }
+        let peak = Float(maxPeak) / 10000
+        return HDRFrameMetrics(
+            peakLinear: peak, peakStopsAboveSDR: log2f(peak),
+            percentPixelsInHDR: Float(above) / Float(total) * 100)
+    }
+
+    /// The kernel reduces per SIMD group, so cover grids that leave groups and threadgroups partly filled.
+    func testHDRMetricsAreExactAtAnySize() throws {
+        let sizes = [(1, 1), (4, 4), (5, 3), (33, 7), (127, 1), (1, 131), (129, 65), (257, 131), (1021, 767)]
+        for (width, height) in sizes {
+            let source = syntheticPixels(count: width * height)
+            let metrics = try PrismMetalEngine.shared.measureHDRMetrics(texture: makeTexture(source, width: width))
+            XCTAssertEqual(metrics, referenceMetrics(source, width: width), "\(width)x\(height)")
+        }
+    }
+
+    func testHDRMetricsOfKnownHighlights() throws {
+        // 131x67 samples a 33x17 grid, whose last sample is the bottom right pixel (128, 64).
+        let (width, height) = (131, 67)
+        let engine = PrismMetalEngine.shared
+        var source = [SIMD4<Float>](repeating: SIMD4(0.5, 0.5, 0.5, 1), count: width * height)
+        XCTAssertEqual(try engine.measureHDRMetrics(texture: makeTexture(source, width: width)), .sdrOnly)
+
+        source[64 * width + 128] = SIMD4(0.1, 4, 0.1, 1)
+        source[0] = SIMD4(1.5, 0.1, 0.1, 1)
+        // At the threshold, so not counted.
+        source[4] = SIMD4(1.02, 1.02, 1.02, 1)
+        let metrics = try engine.measureHDRMetrics(texture: makeTexture(source, width: width))
+        XCTAssertEqual(metrics.peakLinear, 4)
+        XCTAssertEqual(metrics.peakStopsAboveSDR, 2)
+        XCTAssertEqual(metrics.percentPixelsInHDR, Float(2) / Float(33 * 17) * 100)
+    }
+
+    /// The batched export path must match running each pass on its own, bit for bit.
+    func testDualPassMatchesSeparatePasses() throws {
+        let engine = PrismMetalEngine.shared
+        let width = 129
+        let input = try makeTexture(syntheticPixels(count: width * 67), width: width)
+        let settings = PrismSettings.prismRecommended
+        let resolved = PrismPrimaryAuthoring.resolve(settings.flight)
+        let sdr = PrismUniforms(settings: settings, resolved: resolved, peakLinear: 1, outputGamut: .bt709)
+        let hdr = PrismUniforms(
+            settings: settings, resolved: resolved, peakLinear: settings.hdrPeakLinear, outputGamut: .displayP3)
+
+        let dual = try engine.runDualPrismCompute(
+            inputTexture: input, sdrUniforms: sdr, hdrUniforms: hdr, outputPixelFormat: .rgba32Float)
+        let hdrTexture = try XCTUnwrap(dual.hdrTexture)
+        func single(_ uniforms: PrismUniforms) throws -> MTLTexture {
+            try engine.runPrismCompute(inputTexture: input, uniforms: uniforms, outputPixelFormat: .rgba32Float)
+        }
+        XCTAssertEqual(try pixels(of: dual.sdrTexture), try pixels(of: single(sdr)))
+        XCTAssertEqual(try pixels(of: hdrTexture), try pixels(of: single(hdr)))
+        XCTAssertEqual(dual.hdrMetrics, try engine.measureHDRMetrics(texture: hdrTexture))
+        XCTAssertGreaterThan(dual.hdrMetrics.percentPixelsInHDR, 0)
+
+        let sdrOnly = try engine.runDualPrismCompute(inputTexture: input, sdrUniforms: sdr, hdrUniforms: nil)
+        XCTAssertNil(sdrOnly.hdrTexture)
+        XCTAssertEqual(sdrOnly.hdrMetrics, .sdrOnly)
+    }
+
     // MARK: - Uniform ABI & settings
 
     func testUniformLayoutMatchesMetal() {
@@ -568,7 +677,8 @@ final class PrismMathTests: XCTestCase {
         changed.contrastFunction = .anchored
         changed.captureMode = .linearProRAW
         changed.sdrTransferFunction = .sRGB
-        changed.exportFormat = .jpegSDR
+        changed.hdrExportFormat = .jpeg
+        changed.sdrExportFormat = .heic10
         for flag in [
             \PrismSettings.gamutExpansionGuard, \.lensCorrectionEnabled, \.highlightRecoveryEnabled,
             \.saveRawDNGToPhotos,
@@ -591,6 +701,32 @@ final class PrismMathTests: XCTestCase {
         XCTAssertEqual(decoded, changed)
     }
 
+    func testLegacyExportFormatMigrates() throws {
+        let cases: [(legacy: String, hdr: ExportFileFormat, sdr: ExportFileFormat)] = [
+            ("heic10GainMap", .heic10, .jpeg), ("jpegGainMap", .jpeg, .jpeg),
+            ("heic10SDR", .heic10, .heic10), ("jpegSDR", .heic10, .jpeg),
+            ("unknownFormat", .heic10, .jpeg),
+        ]
+        func decode(_ json: String) throws -> PrismSettings {
+            try JSONDecoder().decode(PrismSettings.self, from: Data(json.utf8))
+        }
+        for (legacy, hdr, sdr) in cases {
+            let decoded = try decode(#"{"exportFormat": "\#(legacy)", "contrast": 1.2}"#)
+            XCTAssertEqual(decoded.hdrExportFormat, hdr, legacy)
+            XCTAssertEqual(decoded.sdrExportFormat, sdr, legacy)
+            XCTAssertEqual(decoded.contrast, 1.2, legacy)
+            let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded))
+            XCTAssertNil(try XCTUnwrap(encoded as? [String: Any])["exportFormat"], "The old key is never written")
+        }
+
+        // The new keys win over a leftover old one, which only fills in what is missing.
+        let both = try decode(#"{"exportFormat": "jpegGainMap", "hdrExportFormat": "heic10"}"#)
+        XCTAssertEqual(both.hdrExportFormat, .heic10)
+        let partial = try decode(#"{"exportFormat": "heic10SDR", "hdrExportFormat": "jpeg"}"#)
+        XCTAssertEqual(partial.hdrExportFormat, .jpeg)
+        XCTAssertEqual(partial.sdrExportFormat, .heic10)
+    }
+
     func testTonePresetsResetAttenuation() {
         var settings = PrismSettings()
         settings.attenuation = 0.8
@@ -608,7 +744,8 @@ final class PrismMathTests: XCTestCase {
         settings.sdrOutputGamut = .displayP3
         settings.hdrOutputGamut = .bt2020
         settings.sdrTransferFunction = .sRGB
-        settings.exportFormat = .jpegSDR
+        settings.hdrExportFormat = .jpeg
+        settings.sdrExportFormat = .heic10
         settings.saveRawDNGToPhotos = true
         settings.compressionQuality = 0.8
         XCTAssertFalse(settings.hasVisualEdits, "Capture and export choices are not part of the look")
@@ -627,7 +764,8 @@ final class PrismMathTests: XCTestCase {
         XCTAssertTrue(settings.hasVisualEdits)
         XCTAssertTrue(settings.matchesToneCurve(of: .prismNeutralGrade))
         XCTAssertEqual(settings.captureMode, .linearProRAW)
-        XCTAssertEqual(settings.exportFormat, .jpegSDR)
+        XCTAssertEqual(settings.hdrExportFormat, .jpeg)
+        XCTAssertEqual(settings.sdrExportFormat, .heic10)
     }
 
     func testSettingsFromOlderBuildsGetStandardInputConditioning() {
@@ -639,6 +777,78 @@ final class PrismMathTests: XCTestCase {
         XCTAssertEqual(migrated.inputGamutMode, .cieLocus)
         XCTAssertTrue(migrated.gamutExpansionGuard)
         XCTAssertEqual(migrated.contrast, 1.2)
+    }
+
+    // MARK: - Export renditions
+
+    func testExportRangeSelectsFormatAndGainMap() {
+        var settings = PrismSettings()
+        XCTAssertEqual(settings.exportFileFormat(for: .hdr), .heic10)
+        XCTAssertEqual(settings.exportFileFormat(for: .sdr), .jpeg)
+        XCTAssertEqual(settings.defaultCaptureRange, .hdr)
+        XCTAssertTrue(settings.includesHDRGainMap(for: .hdr))
+        XCTAssertFalse(settings.includesHDRGainMap(for: .sdr))
+
+        settings.hdrPeakStops = 0
+        XCTAssertEqual(settings.defaultCaptureRange, .sdr)
+        XCTAssertFalse(settings.includesHDRGainMap(for: .hdr))
+    }
+
+    func testExportSummaryNamesTheChosenTransfer() {
+        var settings = PrismSettings()
+        let metrics = HDRFrameMetrics(peakLinear: 2, peakStopsAboveSDR: 1, percentPixelsInHDR: 5)
+        XCTAssertEqual(metrics.exportSummary(for: .hdr, settings: settings), "HDR (+1.00 EV · 5.0% HDR) + γ2.2 SDR")
+        XCTAssertEqual(metrics.exportSummary(for: .sdr, settings: settings), "γ2.2 SDR photo")
+        settings.sdrTransferFunction = .sRGB
+        XCTAssertEqual(metrics.exportSummary(for: .hdr, settings: settings), "HDR (+1.00 EV · 5.0% HDR) + sRGB SDR")
+        XCTAssertEqual(metrics.exportSummary(for: .sdr, settings: settings), "sRGB SDR photo")
+    }
+
+    /// Both renditions come from one grade: only HDR carries a gain map, each in its own container.
+    func testOnlyHDRExportsCarryAnISOGainMap() throws {
+        let width = 256
+        let input = try makeTexture(
+            (0..<width * 192).map { $0 % width < 128 ? SIMD4(0.18, 0.18, 0.18, 1) : SIMD4(12, 9, 6, 1) },
+            width: width)
+        let formats: [(hdr: ExportFileFormat, sdr: ExportFileFormat)] = [(.heic10, .jpeg), (.jpeg, .heic10)]
+        for (hdrFormat, sdrFormat) in formats {
+            var settings = PrismSettings()
+            settings.hdrExportFormat = hdrFormat
+            settings.sdrExportFormat = sdrFormat
+            let hdrResult = try RAWProcessor().runDualPrismPasses(
+                linearTexture: input, metadata: [:], settings: settings, range: .hdr)
+            XCTAssertNotNil(hdrResult.hdrImage)
+            XCTAssertGreaterThan(hdrResult.hdrMetrics.peakLinear, 1.02)
+            let sdrResult = try RAWProcessor().runDualPrismPasses(
+                linearTexture: input, metadata: [:], settings: settings, range: .sdr)
+            XCTAssertNil(sdrResult.hdrImage, "SDR exports skip the HDR pass")
+            XCTAssertEqual(sdrResult.hdrMetrics, .sdrOnly)
+
+            try assertExport(of: hdrResult, settings: settings, range: .hdr, format: hdrFormat, hasGainMap: true)
+            try assertExport(of: sdrResult, settings: settings, range: .sdr, format: sdrFormat, hasGainMap: false)
+            // Even a result that does carry an HDR rendition exports as plain SDR when asked to.
+            try assertExport(of: hdrResult, settings: settings, range: .sdr, format: sdrFormat, hasGainMap: false)
+        }
+    }
+
+    private func assertExport(
+        of result: ProcessedRAWResult, settings: PrismSettings, range: ExportDynamicRange,
+        format: ExportFileFormat, hasGainMap: Bool, line: UInt = #line
+    ) throws {
+        let encoded = try PhotoExporter().encode(result: result, settings: settings, range: range)
+        let type: UTType = format.isHEIC ? .heic : .jpeg
+        XCTAssertEqual(encoded.utType, type, line: line)
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(encoded.data as CFData, nil), line: line)
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, type.identifier, line: line)
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), line: line)
+        XCTAssertEqual([image.width, image.height], [256, 192], line: line)
+        XCTAssertEqual(image.bitsPerComponent > 8, format.isHEIC, line: line)
+        let profile = try XCTUnwrap(image.colorSpace?.copyICCData() as Data?, line: line)
+        XCTAssertEqual(profile, ColorSpaceFactory.bt709Gamma22ICC.copyICCData() as Data?, line: line)
+
+        let gainMap = CGImageSourceCopyAuxiliaryDataInfoAtIndex(source, 0, kCGImageAuxiliaryDataTypeISOGainMap)
+        XCTAssertEqual(gainMap != nil, hasGainMap, "\(range) \(format)", line: line)
     }
 
     // MARK: - Editor dock
@@ -708,6 +918,213 @@ final class PrismMathTests: XCTestCase {
         records.insertNewestFirst(new)
         records.insertNewestFirst(old)
         XCTAssertEqual(records.map(\.id), [new.id, old.id])
+    }
+
+    // MARK: - Gallery files
+
+    func testSavedCaptureGetsASubsampledThumbnail() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = GalleryStore(directoryURL: directory)
+        XCTAssertEqual(store.loadRecords(), [])
+
+        // Landscape pixels stored with a "rotate 90°" tag, so the upright photo is 900x1200.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 900), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1200, height: 900))
+        }
+        let rotated = UIImage(cgImage: try XCTUnwrap(photo.cgImage), scale: 1, orientation: .right)
+        let exported = try XCTUnwrap(rotated.jpegData(compressionQuality: 0.9))
+
+        let record = try XCTUnwrap(
+            store.saveCapture(
+                rawDNGData: nil, exportedData: exported, fileFormat: .jpeg, settings: PrismSettings(),
+                metrics: .sdrOnly))
+        XCTAssertEqual(store.loadRecords().map(\.id), [record.id])
+        let exportedURL = try XCTUnwrap(store.exportedFileURL(for: record))
+        XCTAssertEqual(try Data(contentsOf: exportedURL), exported, "The shared file is never re-encoded")
+
+        let cached = try XCTUnwrap(store.cachedThumbnail(for: record))
+        // A second store has an empty cache, so it reads the thumbnail file.
+        let loaded = await GalleryStore(directoryURL: directory).loadThumbnail(for: record)
+        for thumbnail in [cached, try XCTUnwrap(loaded)] {
+            XCTAssertEqual(thumbnail.cgImage?.width, 405)
+            XCTAssertEqual(thumbnail.cgImage?.height, 540)
+        }
+
+        XCTAssertEqual(store.delete(ids: [record.id]), [])
+        XCTAssertNil(store.cachedThumbnail(for: record))
+        XCTAssertNil(store.exportedFileURL(for: record))
+    }
+
+    /// The default HDR export format. JPEG encoders reject its 10-bit thumbnails unless they are converted first.
+    func testTenBitHEICGetsASubsampledThumbnail() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let color = CIColor(red: 0.8, green: 0.4, blue: 0.2)
+        let photo = CIImage(color: color).cropped(to: CGRect(x: 0, y: 0, width: 900, height: 1200))
+        let exported = try PrismMetalEngine.shared.ciContext.heif10Representation(
+            of: photo, colorSpace: ColorSpaceFactory.bt709Gamma22ICC)
+        let saved = GalleryStore(directoryURL: directory)
+            .saveCapture(
+                rawDNGData: nil, exportedData: exported, fileFormat: .heic10, settings: PrismSettings(),
+                metrics: .sdrOnly)
+        let record = try XCTUnwrap(saved)
+
+        let loaded = await GalleryStore(directoryURL: directory).loadThumbnail(for: record)
+        let thumbnail = try XCTUnwrap(loaded?.cgImage)
+        XCTAssertEqual([thumbnail.width, thumbnail.height], [405, 540])
+
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(
+            CGContext(
+                data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(thumbnail, in: CGRect(x: -100, y: -100, width: 270, height: 360))
+        for (channel, expected) in [204, 102, 51].enumerated() {
+            XCTAssertEqual(Double(pixel[channel]), Double(expected), accuracy: 3, "channel \(channel)")
+        }
+    }
+
+    // MARK: - Live camera state
+
+    func testTelemetryIgnoresInvisibleExposureChanges() {
+        let shown = LiveTelemetry(iso: 100.2, shutterSeconds: 1 / 120.0)
+        XCTAssertTrue(LiveTelemetry(iso: 100.9, shutterSeconds: 1 / 120.3).showsSameExposure(as: shown))
+        XCTAssertFalse(LiveTelemetry(iso: 101, shutterSeconds: 1 / 120.0).showsSameExposure(as: shown))
+        XCTAssertFalse(LiveTelemetry(iso: 100.2, shutterSeconds: 1 / 100.0).showsSameExposure(as: shown))
+    }
+
+    func testClearingTheFrameBoxReleasesTheCameraBuffer() throws {
+        let box = LiveFrameBox()
+        weak var released: CVPixelBuffer?
+        try autoreleasepool {
+            var created: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &created)
+            let buffer = try XCTUnwrap(created)
+            box.update(pixelBuffer: buffer, isHLG10Bit: false, isFrontCamera: false)
+            released = buffer
+        }
+        XCTAssertNotNil(box.latest())
+        box.clear()
+        XCTAssertNil(box.latest())
+        XCTAssertNil(released)
+    }
+
+    private func makeCameraBuffer() throws -> CVPixelBuffer {
+        var created: CVPixelBuffer?
+        let attributes = [kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary
+        CVPixelBufferCreate(nil, 48, 64, kCVPixelFormatType_32BGRA, attributes, &created)
+        return try XCTUnwrap(created)
+    }
+
+    func testFrameGenerationKeepsCountingAcrossClear() throws {
+        let box = LiveFrameBox()
+        XCTAssertNil(box.latest())
+        let buffer = try makeCameraBuffer()
+        box.update(pixelBuffer: buffer, isHLG10Bit: false, isFrontCamera: false)
+        XCTAssertEqual(box.latest()?.generation, 1)
+        XCTAssertEqual(box.latest()?.generation, 1, "reading must not look like a new frame")
+        box.update(pixelBuffer: buffer, isHLG10Bit: false, isFrontCamera: false)
+        XCTAssertEqual(box.latest()?.generation, 2, "a reused buffer still carries a new frame")
+
+        box.clear()
+        XCTAssertNil(box.latest())
+        box.update(pixelBuffer: buffer, isHLG10Bit: false, isFrontCamera: false)
+        XCTAssertEqual(box.latest()?.generation, 3, "the first frame after a restart must not repeat a number")
+    }
+
+    func testRestartLimiterStopsARestartLoopButRecovers() {
+        var limiter = RestartLimiter()
+        let start = ContinuousClock.now
+        for attempt in 0..<RestartLimiter.maxRestarts {
+            XCTAssertTrue(limiter.allowRestart(at: start + .seconds(attempt)))
+        }
+        XCTAssertFalse(limiter.allowRestart(at: start + .seconds(5)))
+        // Denied attempts do not count, so the first slot frees up one window after the first restart.
+        XCTAssertFalse(limiter.allowRestart(at: start + RestartLimiter.window - .milliseconds(1)))
+        XCTAssertTrue(limiter.allowRestart(at: start + RestartLimiter.window))
+        XCTAssertFalse(limiter.allowRestart(at: start + RestartLimiter.window))
+    }
+
+    // MARK: - Viewfinder render loop
+
+    @MainActor
+    private func makeViewfinder(
+        isPaused: Bool = false
+    ) -> (view: MTKView, coordinator: EDRViewfinderView.Coordinator, frames: LiveFrameBox) {
+        let frames = LiveFrameBox()
+        let coordinator = EDRViewfinderView.Coordinator(frameBox: frames)
+        let view = MTKView(
+            frame: CGRect(x: 0, y: 0, width: 48, height: 64),
+            device: PrismMetalEngine.shared.device
+        )
+        view.colorPixelFormat = .rgba16Float
+        coordinator.attach(to: view, isPaused: isPaused)
+        return (view, coordinator, frames)
+    }
+
+    /// The app leaving `.active` has to stop rendering at once, and returning has to honor the pause in effect.
+    @MainActor
+    func testViewfinderPausesWhileTheAppIsInactive() {
+        let (view, coordinator, _) = makeViewfinder()
+        let center = NotificationCenter.default
+        XCTAssertFalse(view.isPaused)
+
+        for leaving in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+            center.post(name: leaving, object: nil)
+            XCTAssertTrue(view.isPaused)
+            coordinator.setPaused(false)
+            XCTAssertTrue(view.isPaused, "a SwiftUI update must not restart rendering while inactive")
+            center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            XCTAssertFalse(view.isPaused)
+        }
+
+        center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        coordinator.setPaused(true)
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(view.isPaused, "the Gallery still covers the camera")
+        coordinator.setPaused(false)
+        XCTAssertFalse(view.isPaused)
+    }
+
+    @MainActor
+    func testViewfinderFollowsNewFramesAndRedrawsAfterResuming() async throws {
+        // Only a foreground app draws.
+        for _ in 0..<50 where UIApplication.shared.applicationState != .active {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(UIApplication.shared.applicationState, .active)
+
+        let (view, coordinator, frames) = makeViewfinder()
+        coordinator.draw(in: view)
+        XCTAssertNil(coordinator.lastDrawn, "nothing to draw without a camera frame")
+
+        frames.update(pixelBuffer: try makeCameraBuffer(), isHLG10Bit: false, isFrontCamera: false)
+        coordinator.draw(in: view)
+        let first = try XCTUnwrap(coordinator.lastDrawn)
+        XCTAssertEqual(first.frameGeneration, 1)
+        coordinator.draw(in: view)
+        XCTAssertEqual(coordinator.lastDrawn, first, "unchanged uniforms keep their version")
+
+        frames.update(pixelBuffer: try makeCameraBuffer(), isHLG10Bit: false, isFrontCamera: false)
+        coordinator.draw(in: view)
+        XCTAssertEqual(coordinator.lastDrawn?.frameGeneration, 2)
+
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        XCTAssertNil(coordinator.lastDrawn)
+        coordinator.draw(in: view)
+        XCTAssertNil(coordinator.lastDrawn, "an inactive app must not touch the GPU")
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        coordinator.draw(in: view)
+        XCTAssertEqual(coordinator.lastDrawn?.frameGeneration, 2, "the same frame is drawn again after resuming")
+        // Let the GPU finish, so its completion handlers run while the test still watches for crashes.
+        try await Task.sleep(for: .milliseconds(200))
     }
 
     // MARK: - RAW Lab zoom

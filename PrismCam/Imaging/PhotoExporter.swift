@@ -27,10 +27,11 @@ final class PhotoExporter: @unchecked Sendable {
         self.engine = engine
     }
 
-    /// Encodes the processed dual-rendition result to HEIC or JPEG bytes.
-    private func encode(
+    /// Encodes the processed result in the container chosen for `range`, with a gain map only for HDR.
+    func encode(
         result: ProcessedRAWResult,
-        settings: PrismSettings
+        settings: PrismSettings,
+        range: ExportDynamicRange
     ) throws -> (data: Data, utType: UTType) {
         let sdrColorSpace = ColorSpaceFactory.sdrColorSpace(
             gamut: settings.sdrOutputGamut,
@@ -46,7 +47,7 @@ final class PhotoExporter: @unchecked Sendable {
         // for ISO 21496-1 RGB Gain Map generation. Using explicit `settingContentHeadroom(_:)` ensures
         // restrained specular-only HDR photos (e.g. 1–10% highlight pixels) never get stripped by
         // CoreImage's average-light-level stats heuristic.
-        if settings.exportFormat.includesHDRGainMap, let hdrCI = result.hdrImage {
+        if settings.includesHDRGainMap(for: range), let hdrCI = result.hdrImage {
             let measuredHeadroom = min(settings.hdrPeakLinear, max(result.hdrMetrics.peakLinear, 1.0))
             if measuredHeadroom > 1.02 {
                 options[.hdrImage] = hdrCI.settingContentHeadroom(measuredHeadroom)
@@ -57,15 +58,15 @@ final class PhotoExporter: @unchecked Sendable {
         let encodedData: Data?
         let utType: UTType
 
-        switch settings.exportFormat {
-        case .heic10GainMap, .heic10SDR:
+        switch settings.exportFileFormat(for: range) {
+        case .heic10:
             encodedData = try engine.ciContext.heif10Representation(
                 of: result.sdrImage,
                 colorSpace: sdrColorSpace,
                 options: options
             )
             utType = .heic
-        case .jpegGainMap, .jpegSDR:
+        case .jpeg:
             encodedData = engine.ciContext.jpegRepresentation(
                 of: result.sdrImage,
                 colorSpace: sdrColorSpace,
@@ -84,14 +85,15 @@ final class PhotoExporter: @unchecked Sendable {
     func exportToPhotos(
         result: ProcessedRAWResult,
         rawDNGData: Data?,
-        settings: PrismSettings
+        settings: PrismSettings,
+        range: ExportDynamicRange
     ) async throws -> Data {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw ExportError.photosPermissionDenied
         }
 
-        let encoded = try encode(result: result, settings: settings)
+        let encoded = try encode(result: result, settings: settings, range: range)
 
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()

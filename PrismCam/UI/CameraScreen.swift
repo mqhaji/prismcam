@@ -6,6 +6,8 @@ struct CameraScreen: View {
     @State private var settings: PrismSettings = PrismSettings.loadSaved()
     @State private var resolvedMatrices: PrismResolvedMatrices = PrismPrimaryAuthoring.resolve(.prismDefault)
     @State private var resolveTask: Task<Void, Never>?
+    /// Pending debounced settings save. Nil when everything is stored.
+    @State private var saveTask: Task<Void, Never>?
     @State private var thumbnailTask: Task<Void, Never>?
     @State private var reloadTask: Task<Void, Never>?
     /// True while `CameraScreen` itself is on screen (between `onAppear` / `onDisappear`).
@@ -28,7 +30,7 @@ struct CameraScreen: View {
     @State private var isShutterBlinking = false
     @State private var shutterBlinkTask: Task<Void, Never>?
 
-    @State private var recentRecords: [CapturedPhotoRecord] = GalleryStore.shared.loadRecords()
+    @State private var recentRecords: [CapturedPhotoRecord] = []
     @State private var latestThumbnail: UIImage?
     @State private var latestThumbnailID: UUID?
     /// A just-finished capture whose thumbnail should bounce in when it appears.
@@ -36,6 +38,7 @@ struct CameraScreen: View {
     @State private var thumbnailBounceCount = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -66,19 +69,37 @@ struct CameraScreen: View {
         }
         .onDisappear {
             isScreenVisible = false
+            flushPendingSave()
             resolveTask?.cancel()
             thumbnailTask?.cancel()
             reloadTask?.cancel()
             camera.stop()
         }
         .onChange(of: settings) { oldValue, newValue in
-            newValue.save()
+            scheduleSave()
             if oldValue.flight != newValue.flight {
                 scheduleResolve(newValue.flight)
             }
             // Only real changes: a ruler drag must not queue work behind the capture session.
             if oldValue.captureMode != newValue.captureMode {
                 camera.updateCaptureMode(newValue.captureMode)
+            }
+        }
+        .onChange(of: isEditingPrism) { _, isEditing in
+            if !isEditing {
+                flushPendingSave()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // The app may be terminated without further notice once it leaves the foreground.
+            if phase != .active {
+                flushPendingSave()
+            }
+            // iOS takes the camera away in the background, so release it cleanly and start again on return.
+            if phase == .background {
+                camera.stop()
+            } else if phase == .active {
+                resumeCameraIfVisible()
             }
         }
         // `.fullScreenCover` does not fire `onDisappear` on the presenter, so pause the 60fps
@@ -155,7 +176,7 @@ struct CameraScreen: View {
                         splitPosition: (effectiveMode == .split) ? splitPosition : 0.0,
                         showHDRHighlights: (effectiveMode != .sdr) && showHDRHighlights,
                         previewSDRMode: (effectiveMode == .sdr),
-                        isPaused: showGallery,
+                        isPaused: showGallery || scenePhase != .active,
                         onTapToFocus: { pointOfInterest, location in
                             camera.focusAndExpose(atNormalizedPoint: pointOfInterest)
                             showFocusReticle(at: location, pinned: false)
@@ -323,7 +344,7 @@ struct CameraScreen: View {
         } label: {
             Text(
                 effectiveMode == .sdr
-                    ? "SDR \(sdrTransferLabel)"
+                    ? "SDR \(settings.sdrTransferFunction.shortLabel)"
                     : String(format: "HDR +%.2f EV", settings.hdrPeakStops)
             )
             .foregroundStyle(effectiveMode == .sdr ? .white : .yellow)
@@ -332,10 +353,6 @@ struct CameraScreen: View {
         .buttonStyle(.plain)
         .disabled(isSDROnly)
         .accessibilityLabel(effectiveMode == .sdr ? "SDR preview" : "HDR preview")
-    }
-
-    private var sdrTransferLabel: String {
-        settings.sdrTransferFunction == .sRGB ? "sRGB" : "γ2.2"
     }
 
     private var flashModeName: String {
@@ -420,10 +437,11 @@ struct CameraScreen: View {
 
     // MARK: - Session & Matrices
 
-    /// Restarts capture after the Gallery closes, only if the camera screen is actually visible.
+    /// Restarts capture after the Gallery closes or the app returns, only if the camera screen is actually
+    /// visible.
     /// `start` is idempotent (the session queue skips `startRunning` when already running).
     private func resumeCameraIfVisible() {
-        guard isScreenVisible, !showGallery, !camera.authorizationDenied else { return }
+        guard isScreenVisible, !showGallery, scenePhase == .active, !camera.authorizationDenied else { return }
         camera.start(captureMode: settings.captureMode)
     }
 
@@ -446,6 +464,25 @@ struct CameraScreen: View {
         }
     }
 
+    // MARK: - Saving Settings
+
+    /// Stores the settings once they stop changing, so dragging a ruler never encodes JSON on every step.
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            flushPendingSave()
+        }
+    }
+
+    private func flushPendingSave() {
+        guard let pending = saveTask else { return }
+        pending.cancel()
+        saveTask = nil
+        settings.save()
+    }
+
     // MARK: - Bottom Control Deck
 
     private var hasExposureBias: Bool {
@@ -461,7 +498,7 @@ struct CameraScreen: View {
                 if camera.telemetry.is10BitPreview {
                     Text("10-bit HLG")
                 }
-                Text("SDR \(sdrTransferLabel)")
+                Text("SDR \(settings.sdrTransferFunction.shortLabel)")
             }
             .font(.caption.weight(.medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.7))

@@ -3,7 +3,8 @@ import simd
 /// Real-time white balance trim: a Bradford chromatic adaptation in scene-linear BT.709, applied on the
 /// GPU before exposure and Prism. The RAW itself always stays demosaiced at its as-shot white balance.
 ///
-/// Uses only stack-allocated SIMD math, because the live viewfinder rebuilds its uniforms every frame.
+/// Uses only stack-allocated SIMD math, because dragging the
+/// trim rebuilds the uniforms on every step.
 enum PrismWhiteBalance {
     /// CCT of D65, the white of scene-linear BT.709.
     private static let d65Kelvin = 6504.0

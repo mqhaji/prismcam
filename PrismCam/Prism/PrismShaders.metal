@@ -607,16 +607,22 @@ kernel void computeHDRStatsKernel(
 ) {
     // Subsample every 4th pixel for speed
     uint2 coord = gid * 4;
-    if (coord.x >= inTexture.get_width() || coord.y >= inTexture.get_height()) return;
+    bool inBounds = coord.x < inTexture.get_width() && coord.y < inTexture.get_height();
 
-    float3 rgb = inTexture.read(coord).rgb;
+    float3 rgb = inBounds ? inTexture.read(coord).rgb : float3(0.0f);
     float peak = max(rgb.r, max(rgb.g, rgb.b));
-    atomic_fetch_add_explicit(&stats.totalCount, 1u, memory_order_relaxed);
-    if (peak > 1.02f) {
-        atomic_fetch_add_explicit(&stats.aboveSDRCount, 1u, memory_order_relaxed);
-    }
     uint fixedPeak = uint(clamp(peak, 0.0f, 64.0f) * 10000.0f);
-    atomic_fetch_max_explicit(&stats.maxPeakFixed, fixedPeak, memory_order_relaxed);
+
+    // Reduce across the SIMD group first, so each group issues one set of contended atomics instead of
+    // one per pixel. Every lane must reach the reductions: never return early above them.
+    uint validCount = simd_sum(inBounds ? 1u : 0u);
+    uint aboveCount = simd_sum((inBounds && peak > 1.02f) ? 1u : 0u);
+    uint groupPeak = simd_max(fixedPeak);
+    if (simd_is_first()) {
+        atomic_fetch_add_explicit(&stats.totalCount, validCount, memory_order_relaxed);
+        atomic_fetch_add_explicit(&stats.aboveSDRCount, aboveCount, memory_order_relaxed);
+        atomic_fetch_max_explicit(&stats.maxPeakFixed, groupPeak, memory_order_relaxed);
+    }
 }
 
 // MARK: - Render Shaders: Live EDR Viewfinder & Full-Screen RAW Lab Preview

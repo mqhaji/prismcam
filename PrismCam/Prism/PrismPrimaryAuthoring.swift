@@ -8,7 +8,7 @@ import simd
 // MARK: - Resolved Matrices
 
 /// Formation matrices of Prism v1.1.0 at one attenuation.
-struct PrismFormation {
+struct PrismFormation: Equatable, Sendable {
     /// Linear BT.709 to the inset basis.
     let inset: simd_double3x3
     /// Inverse of `inset`.
@@ -20,36 +20,28 @@ struct PrismFormation {
 
 /// Resolved 3x3 formation matrices for Prism v1.1.0: an inset per attenuation stop, plus the midpoint's
 /// precomputed outset, Y weights, and toe margin.
-/// All arrays are stored in row-major order (matching HLSL / authoring.js).
 struct PrismResolvedMatrices: Equatable, Sendable {
     /// Inset at attenuation 0.
-    let insetLowRowMajor: [Double]
-    /// Inset at attenuation 0.5, the primaries as authored.
-    let insetMidRowMajor: [Double]
+    let insetLow: simd_double3x3
+    /// Formation at attenuation 0.5, the primaries as authored.
+    let midpoint: PrismFormation
     /// Inset at attenuation 1.
-    let insetHighRowMajor: [Double]
-
-    let outsetRowMajor: [Double]
-    let yWeights: [Double]
-    let boundaryToeMarginPercent: Double
-
-    var insetRowMajor: [Double] { insetMidRowMajor }
+    let insetHigh: simd_double3x3
 
     /// Port of `ResolveAttenuationInset` + `CreateResolved`: eases quadratically from low to mid and
-    /// linearly from mid to high. Only stack-allocated SIMD math, because the live viewfinder rebuilds its
-    /// uniforms every frame.
+    /// linearly from mid to high. Only stack-allocated SIMD math, because dragging a dial rebuilds the
+    /// uniforms on every step.
     func resolved(attenuation: Float) -> PrismFormation {
         let b = Double(min(max(attenuation, 0), 1))
         guard b != 0.5 else { return midpoint }
 
-        let mid = simd_double3x3(rowMajor: insetMidRowMajor)
         let inset: simd_double3x3
         if b < 0.5 {
             let t = b * 2
-            inset = simd_linear_combination(1 - t * t, simd_double3x3(rowMajor: insetLowRowMajor), t * t, mid)
+            inset = simd_linear_combination(1 - t * t, insetLow, t * t, midpoint.inset)
         } else {
             let t = (b - 0.5) * 2
-            inset = simd_linear_combination(1 - t, mid, t, simd_double3x3(rowMajor: insetHighRowMajor))
+            inset = simd_linear_combination(1 - t, midpoint.inset, t, insetHigh)
         }
         let determinant = inset.determinant
         guard determinant.isFinite, abs(determinant) >= 1e-12 else { return midpoint }
@@ -65,15 +57,6 @@ struct PrismResolvedMatrices: Equatable, Sendable {
 
     func boundaryToeMarginPercent(attenuation: Float) -> Double {
         resolved(attenuation: attenuation).boundaryToeMarginPercent
-    }
-
-    private var midpoint: PrismFormation {
-        PrismFormation(
-            inset: simd_double3x3(rowMajor: insetMidRowMajor),
-            outset: simd_double3x3(rowMajor: outsetRowMajor),
-            yWeights: SIMD3(yWeights[0], yWeights[1], yWeights[2]),
-            boundaryToeMarginPercent: boundaryToeMarginPercent
-        )
     }
 }
 
@@ -149,19 +132,17 @@ enum PrismPrimaryAuthoring {
 
     private final class SolverCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var cache: [String: PrismResolvedMatrices] = [:]
+        private var cache: [PrismFlightSettings: PrismResolvedMatrices] = [:]
 
-        func get(_ key: String) -> PrismResolvedMatrices? {
-            lock.lock()
-            defer { lock.unlock() }
-            return cache[key]
+        func get(_ flight: PrismFlightSettings) -> PrismResolvedMatrices? {
+            lock.withLock { cache[flight] }
         }
 
-        func set(_ key: String, value: PrismResolvedMatrices) {
-            lock.lock()
-            defer { lock.unlock() }
-            if cache.count > 64 { cache.removeAll() }
-            cache[key] = value
+        func set(_ flight: PrismFlightSettings, value: PrismResolvedMatrices) {
+            lock.withLock {
+                if cache.count > 64 { cache.removeAll() }
+                cache[flight] = value
+            }
         }
     }
 
@@ -183,23 +164,18 @@ enum PrismPrimaryAuthoring {
     /// Precomputes the midpoint's inverse data. Nil when `mid` is near-singular.
     private static func makeResolved(low: [Double], mid: [Double], high: [Double]) -> PrismResolvedMatrices? {
         guard let outset = inv3(mid) else { return nil }
+        let inset = simd_double3x3(rowMajor: mid)
+        let outsetToXYZ = m3mul(m709ToXYZ, outset)
         return PrismResolvedMatrices(
-            insetLowRowMajor: low,
-            insetMidRowMajor: mid,
-            insetHighRowMajor: high,
-            outsetRowMajor: outset,
-            yWeights: Array(m3mul(m709ToXYZ, outset)[3..<6]),
-            boundaryToeMarginPercent: boundaryToeMargin(simd_double3x3(rowMajor: mid))
+            insetLow: simd_double3x3(rowMajor: low),
+            midpoint: PrismFormation(
+                inset: inset,
+                outset: simd_double3x3(rowMajor: outset),
+                yWeights: SIMD3(outsetToXYZ[3], outsetToXYZ[4], outsetToXYZ[5]),
+                boundaryToeMarginPercent: boundaryToeMargin(inset)
+            ),
+            insetHigh: simd_double3x3(rowMajor: high)
         )
-    }
-
-    private static func cacheKey(for flight: PrismFlightSettings) -> String {
-        """
-        \(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\
-        \(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")|\
-        \(flight.importedInsetLowRowMajor?.description ?? "nil")|\
-        \(flight.importedInsetHighRowMajor?.description ?? "nil")
-        """
     }
 
     /// Returns the matrices only when they are available without running the Oklab LM solver
@@ -209,7 +185,7 @@ enum PrismPrimaryAuthoring {
         if flight == .prismDefault {
             return prismDefaultResolved
         }
-        return solverCache.get(cacheKey(for: flight))
+        return solverCache.get(flight)
     }
 
     /// Runs `resolve(_:)` on a detached background task so a solver cache miss never blocks the caller's actor.
@@ -228,8 +204,7 @@ enum PrismPrimaryAuthoring {
             return prismDefaultResolved
         }
 
-        let key = cacheKey(for: flight)
-        if let cached = solverCache.get(key) {
+        if let cached = solverCache.get(flight) {
             return cached
         }
 
@@ -238,7 +213,7 @@ enum PrismPrimaryAuthoring {
             // Fallback safely to Prism Default if near-singular
             return prismDefaultResolved
         }
-        solverCache.set(key, value: resolved)
+        solverCache.set(flight, value: resolved)
         return resolved
     }
 

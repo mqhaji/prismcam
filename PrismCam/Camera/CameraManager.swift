@@ -1,6 +1,5 @@
 @preconcurrency import AVFoundation
 import Combine
-import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -49,6 +48,11 @@ struct LiveTelemetry: Equatable, Sendable {
         let denom = max(1, Int(round(1.0 / shutterSeconds)))
         return "1/\(denom)"
     }
+
+    /// True when both show the same ISO and shutter readout, however slightly the raw values differ.
+    func showsSameExposure(as other: LiveTelemetry) -> Bool {
+        Int(iso) == Int(other.iso) && shutterDisplay == other.shutterDisplay
+    }
 }
 
 // MARK: - Live Frame Handoff
@@ -59,20 +63,48 @@ final class LiveFrameBox: @unchecked Sendable {
     private var buffer: CVPixelBuffer?
     private var isHLG10Bit: Bool = false
     private var isFrontCamera: Bool = false
+    /// Counts every frame ever delivered. Survives `clear()`, so a new frame never looks like an old one.
+    private var generation: UInt64 = 0
 
     func update(pixelBuffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool) {
         lock.lock()
+        generation += 1
         self.buffer = pixelBuffer
         self.isHLG10Bit = isHLG10Bit
         self.isFrontCamera = isFrontCamera
         lock.unlock()
     }
 
-    func latest() -> (buffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool)? {
+    /// Returns the held camera surface to the capture pool.
+    func clear() {
+        lock.lock()
+        buffer = nil
+        lock.unlock()
+    }
+
+    func latest() -> (buffer: CVPixelBuffer, isHLG10Bit: Bool, isFrontCamera: Bool, generation: UInt64)? {
         lock.lock()
         defer { lock.unlock() }
         guard let buf = buffer else { return nil }
-        return (buf, isHLG10Bit, isFrontCamera)
+        return (buf, isHLG10Bit, isFrontCamera, generation)
+    }
+}
+
+// MARK: - Restart Limiter
+
+/// Allows a few restarts after capture session errors, but no endless loop on a camera that keeps failing.
+struct RestartLimiter {
+    static let maxRestarts = 3
+    static let window: Duration = .seconds(30)
+
+    private var restarts: [ContinuousClock.Instant] = []
+
+    /// Records and allows a restart at `now`, unless `maxRestarts` already happened within `window`.
+    mutating func allowRestart(at now: ContinuousClock.Instant) -> Bool {
+        restarts.removeAll { now - $0 >= Self.window }
+        guard restarts.count < Self.maxRestarts else { return false }
+        restarts.append(now)
+        return true
     }
 }
 
@@ -91,6 +123,9 @@ private final class CaptureSessionController: @unchecked Sendable {
     var currentCaptureMode: RAWCaptureMode = .bayerRAW
     var isCurrentPreview10Bit = false
     var isConfigured = false
+    /// True between `CameraManager.start` and `stop`, also while iOS interrupts the session.
+    var shouldBeRunning = false
+    var restartLimiter = RestartLimiter()
 
     // MARK: - Exposure & Focus
 
@@ -155,6 +190,7 @@ private final class CaptureSessionController: @unchecked Sendable {
         return found.isEmpty ? [.wide] : found
     }
 
+    /// Swaps in the camera for `lens`. The first call also sets up the session's preset and outputs.
     func attachLens(_ lens: CameraLens) -> (error: String?, status: (isRAW: Bool, label: String, is10Bit: Bool)) {
         let device =
             AVCaptureDevice.default(lens.deviceType, for: .video, position: lens.position)
@@ -166,6 +202,9 @@ private final class CaptureSessionController: @unchecked Sendable {
 
         var errorMsg: String?
         session.beginConfiguration()
+        if session.outputs.isEmpty {
+            addOutputs()
+        }
         if let existing = currentInput {
             session.removeInput(existing)
         }
@@ -179,49 +218,66 @@ private final class CaptureSessionController: @unchecked Sendable {
         } catch {
             errorMsg = "Failed to switch lens: \(error.localizedDescription)"
         }
-
-        // Configure 10-bit HLG HDR live preview if supported by active photo format; else BGRA
-        var using10Bit = false
-        if device.activeFormat.isVideoHDRSupported,
-            videoOutput.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
-        {
-            do {
-                try device.lockForConfiguration()
-                device.automaticallyAdjustsVideoHDREnabled = false
-                device.isVideoHDREnabled = true
-                device.unlockForConfiguration()
-                videoOutput.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                ]
-                using10Bit = true
-            } catch {
-                videoOutput.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ]
+        enableProRAWIfSupported()
+        for output in [videoOutput, photoOutput] {
+            if let conn = output.connection(with: .video), conn.isVideoRotationAngleSupported(90) {
+                conn.videoRotationAngle = 90
             }
-        } else {
-            videoOutput.videoSettings = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-            ]
         }
-        isCurrentPreview10Bit = using10Bit
+        session.commitConfiguration()
 
-        if let conn = videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(90) {
-            conn.videoRotationAngle = 90
-        }
-        if let photoConn = photoOutput.connection(with: .video), photoConn.isVideoRotationAngleSupported(90) {
-            photoConn.videoRotationAngle = 90
-        }
+        // The photo preset picks the camera's `activeFormat` only now. Support for ProRAW, video HDR, and
+        // 10-bit frames all depend on it, so read before the commit they describe the wrong format.
+        enableProRAWIfSupported()
+        configurePreview(for: device)
+        return (errorMsg, configurePhotoOutput())
+    }
 
-        // Keep ProRAW enabled alongside Bayer RAW when supported so switching capture modes
-        // requires zero mid-capture pipeline reconfiguration.
-        if photoOutput.isAppleProRAWSupported {
+    private func addOutputs() {
+        session.sessionPreset = .photo
+        if session.canAddOutput(photoOutput) {
+            session.addOutput(photoOutput)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        }
+        videoOutput.alwaysDiscardsLateVideoFrames = true
+        if session.canAddOutput(videoOutput) {
+            session.addOutput(videoOutput)
+        }
+    }
+
+    /// Keeps ProRAW enabled alongside Bayer RAW so switching capture modes requires zero mid-capture
+    /// pipeline reconfiguration.
+    private func enableProRAWIfSupported() {
+        if photoOutput.isAppleProRAWSupported && !photoOutput.isAppleProRAWEnabled {
             photoOutput.isAppleProRAWEnabled = true
         }
+    }
 
-        session.commitConfiguration()
-        let status = configurePhotoOutput()
-        return (errorMsg, status)
+    /// Delivers 10-bit HLG frames while the camera streams video HDR, else BGRA. Needs the committed
+    /// `activeFormat`, and touches only what differs: each change rebuilds the running capture pipeline.
+    private func configurePreview(for device: AVCaptureDevice) {
+        let wantsHDR =
+            device.activeFormat.isVideoHDRSupported
+            && videoOutput.availableVideoPixelFormatTypes.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        if (try? device.lockForConfiguration()) != nil {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            if device.isVideoHDREnabled != wantsHDR {
+                device.isVideoHDREnabled = wantsHDR
+            }
+            // Device state outlives the session input, while the EV slider restarts at 0 on every lens.
+            device.setExposureTargetBias(0)
+            device.unlockForConfiguration()
+        }
+        isCurrentPreview10Bit = wantsHDR && device.isVideoHDREnabled
+
+        let formatKey = kCVPixelBufferPixelFormatTypeKey as String
+        let pixelFormat =
+            isCurrentPreview10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+        if videoOutput.videoSettings?[formatKey] as? OSType != pixelFormat {
+            session.beginConfiguration()
+            videoOutput.videoSettings = [formatKey: pixelFormat]
+            session.commitConfiguration()
+        }
     }
 
     func configurePhotoOutput() -> (isRAW: Bool, label: String, is10Bit: Bool) {
@@ -279,15 +335,30 @@ final class CameraManager: NSObject, ObservableObject {
     private let controller = CaptureSessionController()
     private var pendingCaptureSettings: PrismSettings?
     private var telemetryTimer: Timer?
+    /// Main-actor mirror of the controller's `shouldBeRunning`.
+    private var isStarted = false
+    /// Clears the current status banner after its display time.
+    private var bannerTask: Task<Void, Never>?
 
     private let rawProcessor = RAWProcessor()
     private let photoExporter = PhotoExporter()
 
+    override init() {
+        super.init()
+        observeSession()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     // MARK: - Session Lifecycle
 
     func start(captureMode: RAWCaptureMode) {
+        isStarted = true
         let ctrl = controller
         ctrl.sessionQueue.async {
+            ctrl.shouldBeRunning = true
             ctrl.currentCaptureMode = captureMode
         }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -310,12 +381,18 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     func stop() {
-        telemetryTimer?.invalidate()
-        telemetryTimer = nil
+        isStarted = false
+        suspendLiveState()
         let ctrl = controller
+        let frameBox = frameBox
         ctrl.sessionQueue.async {
+            ctrl.shouldBeRunning = false
             if ctrl.session.isRunning {
                 ctrl.session.stopRunning()
+            }
+            // On the delivery queue, so a frame already in flight cannot refill the box afterwards.
+            ctrl.videoQueue.async {
+                frameBox.clear()
             }
         }
     }
@@ -403,6 +480,14 @@ final class CameraManager: NSObject, ObservableObject {
         let delegate: AVCapturePhotoCaptureDelegate = self
 
         ctrl.sessionQueue.async { [weak self] in
+            // Interrupted or still starting up: AVFoundation would raise an exception or never answer.
+            guard ctrl.session.isRunning, ctrl.photoOutput.connection(with: .video)?.isActive == true else {
+                Task { @MainActor [weak self] in
+                    self?.isCapturing = false
+                    self?.lastErrorMessage = "The camera isn't available right now."
+                }
+                return
+            }
             ctrl.currentCaptureMode = mode
             let status = ctrl.configurePhotoOutput()
             Task { @MainActor [weak self] in
@@ -452,31 +537,20 @@ final class CameraManager: NSObject, ObservableObject {
 
     private func configureAndRunIfNeeded() {
         let ctrl = controller
+        let initialLens = activeLens
         let videoDelegate: AVCaptureVideoDataOutputSampleBufferDelegate = self
 
         ctrl.sessionQueue.async { [weak self] in
+            // Stopped again in the meantime, e.g. while the camera permission alert was up.
+            guard ctrl.shouldBeRunning else { return }
             var discoveredLenses: [CameraLens]?
             var initialStatus: (isRAW: Bool, label: String, is10Bit: Bool)?
             var initialError: String?
 
             if !ctrl.isConfigured {
                 discoveredLenses = ctrl.discoverAvailableLenses()
-                ctrl.session.beginConfiguration()
-                ctrl.session.sessionPreset = .photo
-
-                if ctrl.session.canAddOutput(ctrl.photoOutput) {
-                    ctrl.session.addOutput(ctrl.photoOutput)
-                    ctrl.photoOutput.maxPhotoQualityPrioritization = .quality
-                }
-
-                ctrl.videoOutput.alwaysDiscardsLateVideoFrames = true
                 ctrl.videoOutput.setSampleBufferDelegate(videoDelegate, queue: ctrl.videoQueue)
-                if ctrl.session.canAddOutput(ctrl.videoOutput) {
-                    ctrl.session.addOutput(ctrl.videoOutput)
-                }
-
-                ctrl.session.commitConfiguration()
-                let attachResult = ctrl.attachLens(.wide)
+                let attachResult = ctrl.attachLens(initialLens)
                 initialError = attachResult.error
                 initialStatus = attachResult.status
                 ctrl.isConfigured = true
@@ -501,12 +575,17 @@ final class CameraManager: NSObject, ObservableObject {
     }
 
     private func applyFormatStatus(_ status: (isRAW: Bool, label: String, is10Bit: Bool)) {
-        telemetry.isRAWActive = status.isRAW
-        telemetry.rawFormatLabel = status.label
-        telemetry.is10BitPreview = status.is10Bit
+        var next = telemetry
+        next.isRAWActive = status.isRAW
+        next.rawFormatLabel = status.label
+        next.is10BitPreview = status.is10Bit
+        if next != telemetry {
+            telemetry = next
+        }
     }
 
     private func startTelemetryPolling() {
+        guard isStarted else { return }
         telemetryTimer?.invalidate()
         let ctrl = controller
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -515,10 +594,96 @@ final class CameraManager: NSObject, ObservableObject {
                 guard let snap = ctrl.readExposureSnapshot() else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.telemetry.iso = snap.iso
-                    self.telemetry.shutterSeconds = snap.shutterSeconds
+                    var next = self.telemetry
+                    next.iso = snap.iso
+                    next.shutterSeconds = snap.shutterSeconds
+                    // Publishing re-evaluates the whole camera screen: skip readings that look the same.
+                    if !next.showsSameExposure(as: self.telemetry) {
+                        self.telemetry = next
+                    }
                 }
             }
+        }
+    }
+
+    /// Stops the readouts and frees the shutter: a stopped session may never deliver the photo in flight.
+    private func suspendLiveState() {
+        telemetryTimer?.invalidate()
+        telemetryTimer = nil
+        if isCapturing {
+            isCapturing = false
+        }
+    }
+
+    // MARK: - Interruptions & Errors
+
+    /// iOS takes the camera away for calls, the lock screen, or thermal pressure, and posts these on any queue.
+    private func observeSession() {
+        let observers: [(Notification.Name, Selector)] = [
+            (AVCaptureSession.wasInterruptedNotification, #selector(sessionWasInterrupted)),
+            (AVCaptureSession.interruptionEndedNotification, #selector(sessionInterruptionEnded)),
+            (AVCaptureSession.runtimeErrorNotification, #selector(sessionRuntimeError)),
+        ]
+        for (name, selector) in observers {
+            NotificationCenter.default.addObserver(self, selector: selector, name: name, object: controller.session)
+        }
+    }
+
+    @objc nonisolated private func sessionWasInterrupted(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            self?.suspendLiveState()
+        }
+    }
+
+    @objc nonisolated private func sessionInterruptionEnded(_ notification: Notification) {
+        resumeSession()
+    }
+
+    @objc nonisolated private func sessionRuntimeError(_ notification: Notification) {
+        let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
+        Task { @MainActor [weak self] in
+            self?.suspendLiveState()
+        }
+        resumeSession(afterError: error?.localizedDescription ?? "The camera stopped unexpectedly.")
+    }
+
+    /// Restarts the session unless it was stopped on purpose. After an error, only as often as the
+    /// `RestartLimiter` allows; beyond that the error is shown instead.
+    nonisolated private func resumeSession(afterError errorMessage: String? = nil) {
+        let ctrl = controller
+        ctrl.sessionQueue.async { [weak self] in
+            guard ctrl.shouldBeRunning else { return }
+            var failure: String?
+            if !ctrl.session.isRunning {
+                if errorMessage == nil || ctrl.restartLimiter.allowRestart(at: .now) {
+                    ctrl.session.startRunning()
+                } else {
+                    failure = errorMessage
+                }
+            }
+            let finalFailure = failure
+            Task { @MainActor [weak self] in
+                if let finalFailure {
+                    self?.lastErrorMessage = finalFailure
+                } else {
+                    self?.startTelemetryPolling()
+                }
+            }
+        }
+    }
+
+    // MARK: - Status Banner
+
+    /// Replaces the banner and any pending dismissal, so an older timer never clears a newer message.
+    private func showBanner(_ message: String?, dismissAfter delay: Duration? = nil) {
+        bannerTask?.cancel()
+        bannerTask = nil
+        statusBanner = message
+        guard let delay else { return }
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.statusBanner = nil
         }
     }
 }
@@ -553,7 +718,7 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
         let isRAW = photo.isRawPhoto
         let errorMessage = error?.localizedDescription
 
-        Task { @MainActor [weak self] in
+        Task(priority: .userInitiated) { @MainActor [weak self] in
             guard let self else { return }
             self.isCapturing = false
 
@@ -568,96 +733,64 @@ extension CameraManager: AVCapturePhotoCaptureDelegate {
             }
 
             let settings = self.pendingCaptureSettings ?? PrismSettings.loadSaved()
+            let range = settings.defaultCaptureRange
             self.isProcessing = true
-            self.statusBanner = isRAW ? "Developing RAW through Prism…" : "Processing through Prism…"
+            self.showBanner(isRAW ? "Developing RAW through Prism…" : "Processing through Prism…")
 
-            let processor = self.rawProcessor
-            let exporter = self.photoExporter
-
-            Task.detached(priority: .userInitiated) {
-                do {
-                    let processed: ProcessedRAWResult
-                    let rawDataForArchive: Data?
-
-                    if isRAW {
-                        processed = try processor.processRAWForExport(dngData: fileData, settings: settings)
-                        rawDataForArchive = fileData
-                    } else {
-                        guard let ci = CIImage(data: fileData, options: [.applyOrientationProperty: true]) else {
-                            throw RAWProcessor.ProcessingError.invalidRAWData
-                        }
-                        let extent = ci.extent.integral
-                        let normalized = ci.transformed(
-                            by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)
-                        )
-                        let engine = PrismMetalEngine.shared
-                        let tex = try engine.makeFloatTexture(
-                            width: Int(extent.width),
-                            height: Int(extent.height),
-                            pixelFormat: .rgba32Float
-                        )
-                        if let cb = engine.commandQueue.makeCommandBuffer() {
-                            engine.ciContext.render(
-                                normalized,
-                                to: tex,
-                                commandBuffer: cb,
-                                bounds: CGRect(origin: .zero, size: extent.size),
-                                colorSpace: ColorSpaceFactory.extendedLinearBT709
-                            )
-                            cb.commit()
-                            await cb.completed()
-                        }
-                        processed = try processor.runDualPrismPasses(
-                            linearTexture: tex,
-                            metadata: ci.properties,
-                            settings: settings
-                        )
-                        rawDataForArchive = nil
-                    }
-
-                    let exportedBytes = try await exporter.exportToPhotos(
-                        result: processed,
-                        rawDNGData: rawDataForArchive,
-                        settings: settings
-                    )
-
-                    let record = GalleryStore.shared.saveCapture(
-                        rawDNGData: rawDataForArchive,
-                        exportedData: exportedBytes,
-                        settings: settings,
-                        metrics: processed.hdrMetrics
-                    )
-
-                    await MainActor.run {
-                        self.isProcessing = false
-                        if settings.exportFormat.includesHDRGainMap && settings.hdrPeakStops > 0.05 {
-                            self.statusBanner = String(
-                                format: "Saved HDR (+%.2f EV · %.1f%% HDR) + γ2.2 SDR",
-                                processed.hdrMetrics.peakStopsAboveSDR,
-                                processed.hdrMetrics.percentPixelsInHDR
-                            )
-                        } else {
-                            self.statusBanner = "Saved γ2.2 SDR photo"
-                        }
-                        if let record {
-                            self.onCaptureCompleted?(record)
-                        }
-                    }
-
-                    try? await Task.sleep(nanoseconds: 2_600_000_000)
-                    await MainActor.run {
-                        if !self.isProcessing {
-                            self.statusBanner = nil
-                        }
-                    }
-                } catch {
-                    await MainActor.run {
-                        self.isProcessing = false
-                        self.statusBanner = nil
-                        self.lastErrorMessage = error.localizedDescription
-                    }
+            do {
+                let saved = try await Self.developAndSave(
+                    fileData: fileData,
+                    isRAW: isRAW,
+                    settings: settings,
+                    range: range,
+                    processor: self.rawProcessor,
+                    exporter: self.photoExporter
+                )
+                self.isProcessing = false
+                self.showBanner(
+                    "Saved \(saved.metrics.exportSummary(for: range, settings: settings))",
+                    dismissAfter: .seconds(2.6)
+                )
+                if let record = saved.record {
+                    self.onCaptureCompleted?(record)
                 }
+            } catch {
+                self.isProcessing = false
+                self.showBanner(nil)
+                self.lastErrorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Renders, exports, and archives a capture off the main actor. Returns only the record and metrics, so
+    /// every full-resolution texture and encoded buffer is released as soon as the photo is saved.
+    @concurrent
+    nonisolated private static func developAndSave(
+        fileData: Data,
+        isRAW: Bool,
+        settings: PrismSettings,
+        range: ExportDynamicRange,
+        processor: RAWProcessor,
+        exporter: PhotoExporter
+    ) async throws -> (record: CapturedPhotoRecord?, metrics: HDRFrameMetrics) {
+        let processed =
+            isRAW
+            ? try processor.processRAWForExport(dngData: fileData, settings: settings, range: range)
+            : try processor.processImageForExport(imageData: fileData, settings: settings, range: range)
+        let rawData = isRAW ? fileData : nil
+        let exportedBytes = try await exporter.exportToPhotos(
+            result: processed,
+            rawDNGData: rawData,
+            settings: settings,
+            range: range
+        )
+        let record = GalleryStore.shared.saveCapture(
+            rawDNGData: rawData,
+            exportedData: exportedBytes,
+            fileFormat: settings.exportFileFormat(for: range),
+            settings: settings,
+            metrics: processed.hdrMetrics
+        )
+        return (record, processed.hdrMetrics)
     }
 }

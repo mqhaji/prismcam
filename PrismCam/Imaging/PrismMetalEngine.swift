@@ -13,6 +13,14 @@ struct HDRFrameMetrics: Sendable, Equatable {
     let percentPixelsInHDR: Float
 
     static let sdrOnly = HDRFrameMetrics(peakLinear: 1.0, peakStopsAboveSDR: 0.0, percentPixelsInHDR: 0.0)
+
+    /// Describes a finished export in status messages, e.g. "Saved \(exportSummary(...))".
+    func exportSummary(for range: ExportDynamicRange, settings: PrismSettings) -> String {
+        let transfer = settings.sdrTransferFunction.shortLabel
+        guard settings.includesHDRGainMap(for: range) else { return "\(transfer) SDR photo" }
+        let hdr = String(format: "HDR (+%.2f EV · %.1f%% HDR)", peakStopsAboveSDR, percentPixelsInHDR)
+        return "\(hdr) + \(transfer) SDR"
+    }
 }
 
 // MARK: - Engine
@@ -118,10 +126,13 @@ final class PrismMetalEngine: @unchecked Sendable {
 
     // MARK: - Textures
 
+    /// - Parameter usage: Pass `[.shaderRead, .shaderWrite]` for compute-only outputs, so the GPU can pick the
+    ///   most compact layout. Core Image render destinations need the default.
     func makeFloatTexture(
         width: Int,
         height: Int,
-        pixelFormat: MTLPixelFormat = .rgba32Float
+        pixelFormat: MTLPixelFormat = .rgba32Float,
+        usage: MTLTextureUsage = [.shaderRead, .shaderWrite, .renderTarget]
     ) throws -> MTLTexture {
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: pixelFormat,
@@ -129,7 +140,7 @@ final class PrismMetalEngine: @unchecked Sendable {
             height: max(1, height),
             mipmapped: false
         )
-        desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        desc.usage = usage
         desc.storageMode = .private
         guard let tex = device.makeTexture(descriptor: desc) else {
             throw EngineError.textureAllocationFailed
@@ -139,83 +150,150 @@ final class PrismMetalEngine: @unchecked Sendable {
 
     // MARK: - Compute Passes
 
+    /// Matches `HDRStatsResult` in `PrismShaders.metal`.
+    private struct HDRStats {
+        var aboveSDRCount: UInt32 = 0
+        var totalCount: UInt32 = 0
+        /// Peak × 10000, starting at SDR white.
+        var maxPeakFixed: UInt32 = 10000
+
+        var metrics: HDRFrameMetrics {
+            let peak = max(1.0, Float(maxPeakFixed) / 10000.0)
+            return HDRFrameMetrics(
+                peakLinear: peak,
+                peakStopsAboveSDR: max(0.0, log2f(peak)),
+                percentPixelsInHDR: totalCount > 0 ? (Float(aboveSDRCount) / Float(totalCount)) * 100.0 : 0.0
+            )
+        }
+    }
+
+    /// SDR rendition plus, when requested, the HDR rendition and its measurements.
+    struct DualPrismOutput {
+        let sdrTexture: MTLTexture
+        let hdrTexture: MTLTexture?
+        let hdrMetrics: HDRFrameMetrics
+    }
+
     /// Runs the exact Prism v1.1.0 tonemapper compute kernel on a linear BT.709 GPU texture.
     func runPrismCompute(
         inputTexture: MTLTexture,
         uniforms: PrismUniforms,
         outputPixelFormat: MTLPixelFormat = .rgba16Float
     ) throws -> MTLTexture {
-        let outTex = try makeFloatTexture(
-            width: inputTexture.width,
-            height: inputTexture.height,
-            pixelFormat: outputPixelFormat
-        )
+        let outTex = try makeComputeOutput(matching: inputTexture, pixelFormat: outputPixelFormat)
+        try runComputePass { enc in
+            encodePrism(into: enc, input: inputTexture, output: outTex, uniforms: uniforms)
+        }
+        return outTex
+    }
+
+    /// Renders the SDR and optional HDR renditions of `inputTexture` and measures the HDR one, all in a
+    /// single command buffer so the CPU waits for the GPU only once.
+    func runDualPrismCompute(
+        inputTexture: MTLTexture,
+        sdrUniforms: PrismUniforms,
+        hdrUniforms: PrismUniforms?,
+        outputPixelFormat: MTLPixelFormat = .rgba16Float
+    ) throws -> DualPrismOutput {
+        let sdrTex = try makeComputeOutput(matching: inputTexture, pixelFormat: outputPixelFormat)
+        guard let hdrUniforms else {
+            try runComputePass { enc in
+                encodePrism(into: enc, input: inputTexture, output: sdrTex, uniforms: sdrUniforms)
+            }
+            return DualPrismOutput(sdrTexture: sdrTex, hdrTexture: nil, hdrMetrics: .sdrOnly)
+        }
+
+        let hdrTex = try makeComputeOutput(matching: inputTexture, pixelFormat: outputPixelFormat)
+        let statsBuffer = try makeHDRStatsBuffer()
+        // The encoder is serial and the textures are hazard tracked, so the statistics see the finished
+        // HDR rendition.
+        try runComputePass { enc in
+            encodePrism(into: enc, input: inputTexture, output: sdrTex, uniforms: sdrUniforms)
+            encodePrism(into: enc, input: inputTexture, output: hdrTex, uniforms: hdrUniforms)
+            encodeHDRStats(into: enc, texture: hdrTex, buffer: statsBuffer)
+        }
+        let stats = statsBuffer.contents().load(as: HDRStats.self)
+        return DualPrismOutput(sdrTexture: sdrTex, hdrTexture: hdrTex, hdrMetrics: stats.metrics)
+    }
+
+    /// Measures peak HDR linear value and percentage of pixels above SDR diffuse white (1.02).
+    func measureHDRMetrics(texture: MTLTexture) throws -> HDRFrameMetrics {
+        let statsBuffer = try makeHDRStatsBuffer()
+        try runComputePass { enc in
+            encodeHDRStats(into: enc, texture: texture, buffer: statsBuffer)
+        }
+        return statsBuffer.contents().load(as: HDRStats.self).metrics
+    }
+
+    // MARK: - Encoding Helpers
+
+    /// Encodes one serial compute pass, then blocks until the GPU has finished it.
+    private func runComputePass(_ encode: (MTLComputeCommandEncoder) -> Void) throws {
         guard let cb = commandQueue.makeCommandBuffer(),
             let enc = cb.makeComputeCommandEncoder()
         else {
             throw EngineError.commandBufferFailed("Could not create command buffer")
         }
-
-        var localUniforms = uniforms
-        enc.setComputePipelineState(computePipeline)
-        enc.setTexture(inputTexture, index: 0)
-        enc.setTexture(outTex, index: 1)
-        enc.setBytes(&localUniforms, length: MemoryLayout<PrismUniforms>.stride, index: 0)
-
-        let w = computePipeline.threadExecutionWidth
-        let h = max(1, computePipeline.maxTotalThreadsPerThreadgroup / w)
-        let threadsPerGroup = MTLSize(width: w, height: h, depth: 1)
-        let threadsPerGrid = MTLSize(width: outTex.width, height: outTex.height, depth: 1)
-        enc.dispatchThreads(threadsPerGrid, threadsPerThreadgroup: threadsPerGroup)
+        encode(enc)
         enc.endEncoding()
-
         cb.commit()
         cb.waitUntilCompleted()
         if let err = cb.error {
             throw EngineError.commandBufferFailed(err.localizedDescription)
         }
-        return outTex
     }
 
-    /// Measures peak HDR linear value and percentage of pixels above SDR diffuse white (1.02).
-    func measureHDRMetrics(texture: MTLTexture) -> HDRFrameMetrics {
-        struct StatsBuffer {
-            var aboveSDRCount: UInt32 = 0
-            var totalCount: UInt32 = 0
-            var maxPeakFixed: UInt32 = 10000
-        }
-        var initial = StatsBuffer()
-        let length = MemoryLayout<StatsBuffer>.stride
-        guard let buf = device.makeBuffer(bytes: &initial, length: length, options: .storageModeShared),
-            let cb = commandQueue.makeCommandBuffer(),
-            let enc = cb.makeComputeCommandEncoder()
-        else {
-            return .sdrOnly
-        }
+    private func makeComputeOutput(matching input: MTLTexture, pixelFormat: MTLPixelFormat) throws -> MTLTexture {
+        try makeFloatTexture(
+            width: input.width,
+            height: input.height,
+            pixelFormat: pixelFormat,
+            usage: [.shaderRead, .shaderWrite]
+        )
+    }
 
-        let gridW = max(1, (texture.width + 3) / 4)
-        let gridH = max(1, (texture.height + 3) / 4)
+    private func makeHDRStatsBuffer() throws -> MTLBuffer {
+        var initial = HDRStats()
+        let length = MemoryLayout<HDRStats>.stride
+        guard let buffer = device.makeBuffer(bytes: &initial, length: length, options: .storageModeShared) else {
+            throw EngineError.commandBufferFailed("Could not allocate the HDR statistics buffer")
+        }
+        return buffer
+    }
+
+    private func encodePrism(
+        into enc: MTLComputeCommandEncoder,
+        input: MTLTexture,
+        output: MTLTexture,
+        uniforms: PrismUniforms
+    ) {
+        var localUniforms = uniforms
+        enc.setComputePipelineState(computePipeline)
+        enc.setTexture(input, index: 0)
+        enc.setTexture(output, index: 1)
+        enc.setBytes(&localUniforms, length: MemoryLayout<PrismUniforms>.stride, index: 0)
+        dispatch(computePipeline, on: enc, width: output.width, height: output.height)
+    }
+
+    /// The kernel samples every 4th pixel in each direction.
+    private func encodeHDRStats(into enc: MTLComputeCommandEncoder, texture: MTLTexture, buffer: MTLBuffer) {
         enc.setComputePipelineState(hdrStatsPipeline)
         enc.setTexture(texture, index: 0)
-        enc.setBuffer(buf, offset: 0, index: 0)
+        enc.setBuffer(buffer, offset: 0, index: 0)
+        dispatch(hdrStatsPipeline, on: enc, width: (texture.width + 3) / 4, height: (texture.height + 3) / 4)
+    }
 
-        let w = hdrStatsPipeline.threadExecutionWidth
-        let h = max(1, hdrStatsPipeline.maxTotalThreadsPerThreadgroup / w)
+    private func dispatch(
+        _ pipeline: MTLComputePipelineState,
+        on enc: MTLComputeCommandEncoder,
+        width: Int,
+        height: Int
+    ) {
+        let w = pipeline.threadExecutionWidth
+        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
         enc.dispatchThreads(
-            MTLSize(width: gridW, height: gridH, depth: 1),
+            MTLSize(width: width, height: height, depth: 1),
             threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1)
-        )
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-
-        let result = buf.contents().load(as: StatsBuffer.self)
-        let peak = max(1.0, Float(result.maxPeakFixed) / 10000.0)
-        let pct = result.totalCount > 0 ? (Float(result.aboveSDRCount) / Float(result.totalCount)) * 100.0 : 0.0
-        return HDRFrameMetrics(
-            peakLinear: peak,
-            peakStopsAboveSDR: max(0.0, log2f(peak)),
-            percentPixelsInHDR: pct
         )
     }
 }

@@ -35,11 +35,8 @@ struct ExportOptionsSheet: View {
     @ViewBuilder
     private var optionSections: some View {
         Section {
-            Picker("Export Format", selection: $settings.exportFormat) {
-                ForEach(ExportContainerFormat.allCases) { format in
-                    Text(format.displayName).tag(format)
-                }
-            }
+            formatPicker("HDR Format", selection: $settings.hdrExportFormat)
+            formatPicker("SDR Format", selection: $settings.sdrExportFormat)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text("Quality")
@@ -82,7 +79,14 @@ struct ExportOptionsSheet: View {
                     Text(gamut.displayName).tag(gamut)
                 }
             }
-            .disabled(!settings.exportFormat.includesHDRGainMap)
+        }
+    }
+
+    private func formatPicker(_ title: String, selection: Binding<ExportFileFormat>) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(ExportFileFormat.allCases) { format in
+                Text(format.displayName).tag(format)
+            }
         }
     }
 }

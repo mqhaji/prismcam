@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 // MARK: - Records
@@ -42,22 +43,20 @@ final class GalleryStore: @unchecked Sendable {
     static let shared = GalleryStore()
 
     private let maxCachedCaptures = 25
+    /// Longest thumbnail side in pixels (405×540 for 3:4 captures, sharp on 3× gallery tiles).
+    private static let thumbnailMaxPixelSize = 540
     private let fileManager = FileManager.default
     private let queue = DispatchQueue(label: "com.prismcam.gallerystore")
     /// In-memory, pre-decoded thumbnails so grid / filmstrip lookups never touch disk twice.
     private let thumbnailCache = ThumbnailCache()
 
-    private var directoryURL: URL {
-        let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dir = docs.appendingPathComponent("PrismCaptures", isDirectory: true)
-        if !fileManager.fileExists(atPath: dir.path) {
-            try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-        return dir
-    }
+    private let directoryURL: URL
+    private let indexURL: URL
 
-    private var indexURL: URL {
-        directoryURL.appendingPathComponent("index.json")
+    init(directoryURL: URL = URL.documentsDirectory.appending(path: "PrismCaptures", directoryHint: .isDirectory)) {
+        self.directoryURL = directoryURL
+        self.indexURL = directoryURL.appending(path: "index.json", directoryHint: .notDirectory)
+        try? fileManager.createDirectory(at: directoryURL, withIntermediateDirectories: true)
     }
 
     // MARK: - Index
@@ -93,12 +92,11 @@ final class GalleryStore: @unchecked Sendable {
 
     /// Must be called on `queue`.
     private func removeFiles(of record: CapturedPhotoRecord) {
-        let dir = directoryURL
         var names = [record.thumbnailFileName]
         if let dng = record.dngFileName { names.append(dng) }
         if let exported = record.exportedFileName { names.append(exported) }
         for name in names {
-            try? fileManager.removeItem(at: dir.appendingPathComponent(name))
+            try? fileManager.removeItem(at: directoryURL.appendingPathComponent(name))
         }
         thumbnailCache.invalidate(record.thumbnailFileName)
     }
@@ -108,21 +106,21 @@ final class GalleryStore: @unchecked Sendable {
     func saveCapture(
         rawDNGData: Data?,
         exportedData: Data,
+        fileFormat: ExportFileFormat,
         settings: PrismSettings,
         metrics: HDRFrameMetrics
     ) -> CapturedPhotoRecord? {
         queue.sync {
             let id = UUID()
-            let dir = directoryURL
             var dngName: String?
             if let dng = rawDNGData {
                 let name = "\(id.uuidString).dng"
-                if (try? dng.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil {
+                if (try? dng.write(to: directoryURL.appendingPathComponent(name), options: .atomic)) != nil {
                     dngName = name
                 }
             }
 
-            let exportedName = writeExportedFile(id: id, data: exportedData, settings: settings)
+            let exportedName = writeExportedFile(id: id, data: exportedData, fileFormat: fileFormat)
 
             let thumbName = "\(id.uuidString)_thumb.jpg"
             writeThumbnail(from: exportedData, named: thumbName)
@@ -159,6 +157,7 @@ final class GalleryStore: @unchecked Sendable {
     func update(
         record: CapturedPhotoRecord,
         exportedData: Data,
+        fileFormat: ExportFileFormat,
         settings: PrismSettings,
         metrics: HDRFrameMetrics
     ) -> CapturedPhotoRecord? {
@@ -166,12 +165,11 @@ final class GalleryStore: @unchecked Sendable {
             var records = readIndex()
             guard let index = records.firstIndex(where: { $0.id == record.id }) else { return nil }
             var updated = records[index]
-            let dir = directoryURL
 
             let previousExported = updated.exportedFileName
-            if let newName = writeExportedFile(id: updated.id, data: exportedData, settings: settings) {
+            if let newName = writeExportedFile(id: updated.id, data: exportedData, fileFormat: fileFormat) {
                 if let previousExported, previousExported != newName {
-                    try? fileManager.removeItem(at: dir.appendingPathComponent(previousExported))
+                    try? fileManager.removeItem(at: directoryURL.appendingPathComponent(previousExported))
                 }
                 updated.exportedFileName = newName
             }
@@ -258,9 +256,8 @@ final class GalleryStore: @unchecked Sendable {
 
     // MARK: - Writing Helpers (call on `queue`)
 
-    private func writeExportedFile(id: UUID, data: Data, settings: PrismSettings) -> String? {
-        let ext = settings.exportFormat.isHEIC ? "heic" : "jpg"
-        let name = "\(id.uuidString).\(ext)"
+    private func writeExportedFile(id: UUID, data: Data, fileFormat: ExportFileFormat) -> String? {
+        let name = "\(id.uuidString).\(fileFormat.fileExtension)"
         do {
             try data.write(to: directoryURL.appendingPathComponent(name), options: .atomic)
             return name
@@ -271,12 +268,11 @@ final class GalleryStore: @unchecked Sendable {
 
     private func writeThumbnail(from exportedData: Data, named name: String) {
         let url = directoryURL.appendingPathComponent(name)
-        if let img = UIImage(data: exportedData),
-            let thumb = makeThumbnail(img, maxDimension: 360),
+        if let thumb = Self.makeThumbnail(from: exportedData),
             let jpg = thumb.jpegData(compressionQuality: 0.85)
         {
             try? jpg.write(to: url, options: .atomic)
-            // Drop any stale rendition, then seed the cache with the freshly rendered bitmap.
+            // Drop any stale rendition, then seed the cache with the freshly decoded bitmap.
             thumbnailCache.invalidate(name)
             thumbnailCache.store(thumb, for: name, generation: thumbnailCache.generation(for: name))
         } else {
@@ -285,15 +281,40 @@ final class GalleryStore: @unchecked Sendable {
         }
     }
 
-    private func makeThumbnail(_ image: UIImage, maxDimension: CGFloat) -> UIImage? {
-        let size = image.size
-        guard size.width > 0, size.height > 0 else { return nil }
-        let ratio = min(maxDimension / size.width, maxDimension / size.height, 1.0)
-        let target = CGSize(width: floor(size.width * ratio), height: floor(size.height * ratio))
-        let renderer = UIGraphicsImageRenderer(size: target)
-        return renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
+    /// Decodes straight to thumbnail size, never holding the full-resolution bitmap in memory.
+    private static func makeThumbnail(from imageData: Data) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
+            let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        else {
+            return nil
         }
+        return eightBitCopy(of: thumbnail).map { UIImage(cgImage: $0) }
+    }
+
+    /// 10-bit HEIC photos decode to 10-bit thumbnails, which the JPEG encoder rejects. Keeps the color space.
+    private static func eightBitCopy(of image: CGImage) -> CGImage? {
+        guard image.bitsPerComponent > 8 else { return image }
+        guard let colorSpace = image.colorSpace,
+            let context = CGContext(
+                data: nil,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )
+        else {
+            return nil
+        }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 }
 

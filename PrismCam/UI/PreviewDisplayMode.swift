@@ -22,13 +22,13 @@ enum PreviewDisplayMode: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Resolves the mode actually rendered. When the active settings cannot produce an HDR
-    /// rendition (SDR-only export format or ~0 EV of headroom), HDR and Split collapse to SDR.
+    /// rendition (~0 EV of headroom), HDR and Split collapse to SDR.
     func effective(for settings: PrismSettings) -> PreviewDisplayMode {
         Self.isSDROnly(settings) ? .sdr : self
     }
 
     /// True when the current Prism settings render no HDR headroom.
     static func isSDROnly(_ settings: PrismSettings) -> Bool {
-        !settings.exportFormat.includesHDRGainMap || settings.hdrPeakStops <= 0.05
+        !settings.rendersHDR
     }
 }

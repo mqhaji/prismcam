@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 struct ProcessedRAWResult {
     /// Linear BT.709 SDR rendition (Prism peak = 1.0), ready for Gamma 2.2 ICC / sRGB encoding.
     let sdrImage: CIImage
-    /// Linear BT.709 HDR rendition (Prism peak = exp2(hdrPeakStops)), nil when HDR is disabled (0 EV).
+    /// Linear BT.709 HDR rendition (Prism peak = exp2(hdrPeakStops)), nil for SDR exports and 0 EV peaks.
     let hdrImage: CIImage?
     /// Measured peak & HDR coverage of the HDR output.
     let hdrMetrics: HDRFrameMetrics
@@ -116,28 +116,33 @@ final class RAWProcessor: @unchecked Sendable {
         guard let linearCI = rawFilter.outputImage else {
             throw ProcessingError.rawOutputUnavailable
         }
-        let extent = linearCI.extent.integral
+        let linearTex = try renderLinearTexture(from: linearCI, pixelFormat: pixelFormat)
+        return (linearTex, metadata)
+    }
+
+    /// Renders `image`, shifted to the origin, into an unbounded linear BT.709 float texture
+    /// (preserving negative wide-gamut & >1.0 HDR values!).
+    private func renderLinearTexture(from image: CIImage, pixelFormat: MTLPixelFormat) throws -> MTLTexture {
+        let extent = image.extent.integral
         guard extent.width > 0, extent.height > 0 else {
             throw ProcessingError.emptyImageExtent
         }
-
-        // Shift extent to (0, 0) if needed
-        let originNormalized = linearCI.transformed(
+        let originNormalized = image.transformed(
             by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)
         )
-        let width = Int(extent.width)
-        let height = Int(extent.height)
-
-        // Render linear BT.709 into a float texture (preserving negative wide-gamut & >1.0 HDR values!)
-        let linearTex = try engine.makeFloatTexture(width: width, height: height, pixelFormat: pixelFormat)
+        let texture = try engine.makeFloatTexture(
+            width: Int(extent.width),
+            height: Int(extent.height),
+            pixelFormat: pixelFormat
+        )
         guard let cb = engine.commandQueue.makeCommandBuffer() else {
-            throw PrismMetalEngine.EngineError.commandBufferFailed("Could not create command buffer for RAW render")
+            throw PrismMetalEngine.EngineError.commandBufferFailed("Could not create command buffer for linear render")
         }
         engine.ciContext.render(
             originNormalized,
-            to: linearTex,
+            to: texture,
             commandBuffer: cb,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
+            bounds: CGRect(origin: .zero, size: extent.size),
             colorSpace: ColorSpaceFactory.extendedLinearBT709
         )
         cb.commit()
@@ -145,35 +150,54 @@ final class RAWProcessor: @unchecked Sendable {
         if let err = cb.error {
             throw PrismMetalEngine.EngineError.commandBufferFailed(err.localizedDescription)
         }
-
-        return (linearTex, metadata)
+        return texture
     }
 
     // MARK: - Prism Passes
 
-    /// Runs full RAW decode + dual SDR & HDR Prism tonemapping passes for export.
+    /// Runs full RAW decode + the Prism tonemapping passes that `range` needs for export.
     func processRAWForExport(
         dngData: Data,
-        settings: PrismSettings
+        settings: PrismSettings,
+        range: ExportDynamicRange = .hdr
     ) throws -> ProcessedRAWResult {
         let decoded = try decodeLinearRAWToTexture(dngData: dngData, settings: settings, scaleFactor: 1.0)
         return try runDualPrismPasses(
             linearTexture: decoded.texture,
             metadata: decoded.metadata,
-            settings: settings
+            settings: settings,
+            range: range
         )
     }
 
-    /// Runs dual SDR (peak = 1.0) and HDR (peak = exp2(hdrPeakStops)) Prism passes on an
-    /// already-demosaiced linear texture.
+    /// Runs the same passes on an already-rendered photo (HEIC / JPEG), for cameras without RAW capture.
+    func processImageForExport(
+        imageData: Data,
+        settings: PrismSettings,
+        range: ExportDynamicRange = .hdr
+    ) throws -> ProcessedRAWResult {
+        guard let image = CIImage(data: imageData, options: [.applyOrientationProperty: true]) else {
+            throw ProcessingError.invalidRAWData
+        }
+        return try runDualPrismPasses(
+            linearTexture: renderLinearTexture(from: image, pixelFormat: .rgba32Float),
+            metadata: image.properties,
+            settings: settings,
+            range: range
+        )
+    }
+
+    /// Runs the SDR (peak = 1.0) and, when `range` calls for a gain map, HDR (peak = exp2(hdrPeakStops))
+    /// Prism passes on an already-demosaiced linear texture. SDR exports skip the HDR pass and its statistics.
     func runDualPrismPasses(
         linearTexture: MTLTexture,
         metadata: [String: Any],
-        settings: PrismSettings
+        settings: PrismSettings,
+        range: ExportDynamicRange = .hdr
     ) throws -> ProcessedRAWResult {
         let resolved = PrismPrimaryAuthoring.resolve(settings.flight)
 
-        // 1. SDR Pass (tone_map_peak = 1.0)
+        // 1. SDR rendition (tone_map_peak = 1.0)
         // If user chose `gamma22RawSRGBTag`, transfer mode 3 pre-compensates linear values so sRGB/P3
         // encoding writes exact L^(1/2.2) bytes.
         let sdrTransferMode: Int32 = (settings.sdrTransferFunction == .gamma22RawSRGBTag) ? 3 : 0
@@ -184,35 +208,29 @@ final class RAWProcessor: @unchecked Sendable {
             outputGamut: settings.sdrOutputGamut,
             outputTransferMode: sdrTransferMode
         )
-        let sdrTex = try engine.runPrismCompute(
-            inputTexture: linearTexture,
-            uniforms: sdrUniforms,
-            outputPixelFormat: .rgba16Float
-        )
-        let imageOptions: [CIImageOption: Any] = [.colorSpace: ColorSpaceFactory.extendedLinearBT709]
-        guard let sdrCI = CIImage(mtlTexture: sdrTex, options: imageOptions) else {
-            throw ProcessingError.rawOutputUnavailable
-        }
 
-        // 2. Restrained HDR Pass (only when container includes gain map AND hdrPeakStops > 0.05)
-        var hdrCI: CIImage?
-        var metrics: HDRFrameMetrics = .sdrOnly
-        if settings.exportFormat.includesHDRGainMap && settings.hdrPeakStops > 0.05 {
-            let hdrUniforms = PrismUniforms(
+        // 2. Restrained HDR rendition, always linear BT.709 for the ISO gain map calculation
+        let hdrUniforms =
+            settings.includesHDRGainMap(for: range)
+            ? PrismUniforms(
                 settings: settings,
                 resolved: resolved,
                 peakLinear: settings.hdrPeakLinear,
                 outputGamut: settings.hdrOutputGamut,
-                outputTransferMode: 0  // always linear BT.709 for ISO Gain Map calculation
+                outputTransferMode: 0
             )
-            let hdrTex = try engine.runPrismCompute(
-                inputTexture: linearTexture,
-                uniforms: hdrUniforms,
-                outputPixelFormat: .rgba16Float
-            )
-            metrics = engine.measureHDRMetrics(texture: hdrTex)
-            hdrCI = CIImage(mtlTexture: hdrTex, options: imageOptions)
+            : nil
+
+        let output = try engine.runDualPrismCompute(
+            inputTexture: linearTexture,
+            sdrUniforms: sdrUniforms,
+            hdrUniforms: hdrUniforms
+        )
+        let imageOptions: [CIImageOption: Any] = [.colorSpace: ColorSpaceFactory.extendedLinearBT709]
+        guard let sdrCI = CIImage(mtlTexture: output.sdrTexture, options: imageOptions) else {
+            throw ProcessingError.rawOutputUnavailable
         }
+        let hdrCI = output.hdrTexture.flatMap { CIImage(mtlTexture: $0, options: imageOptions) }
 
         // Attach EXIF/TIFF/GPS metadata to primary SDR image
         var taggedMetadata = metadata
@@ -229,7 +247,7 @@ final class RAWProcessor: @unchecked Sendable {
         return ProcessedRAWResult(
             sdrImage: sdrWithMeta,
             hdrImage: hdrCI,
-            hdrMetrics: metrics
+            hdrMetrics: output.hdrMetrics
         )
     }
 }

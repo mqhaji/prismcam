@@ -37,6 +37,8 @@ struct DevelopView: View {
     @GestureState private var isPinching = false
     @GestureState private var isPanning = false
     @State private var statusMessage: String?
+    /// Clears the current status message after its display time.
+    @State private var statusTask: Task<Void, Never>?
     @State private var didLoadInitialContent = false
     @State private var activeImportURL: URL?
     @State private var shareItem: ShareSheetItem?
@@ -98,7 +100,7 @@ struct DevelopView: View {
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .confirmationAction) {
-                exportButton
+                exportMenu
             }
         }
         .preferredColorScheme(.dark)
@@ -123,7 +125,7 @@ struct DevelopView: View {
         .onChange(of: settings.flight) { _, newFlight in
             scheduleResolve(newFlight)
         }
-        .onChange(of: rawDemosaicTrigger) { _, _ in
+        .onChange(of: DemosaicSettings(settings)) { _, _ in
             // No debounce needed: NR dials commit on release and the rest are single-tap toggles.
             if let data = activeDNGData {
                 scheduleDecode(.data(data))
@@ -163,7 +165,7 @@ struct DevelopView: View {
                 // Read under security scope on a background task; the URL is not kept for sharing.
                 selectedRecord = nil
                 activeImportURL = nil
-                statusMessage = nil
+                showStatus(nil)
                 activeDNGData = nil
                 resetZoom()
                 scheduleDecode(.file(url, shareable: false))
@@ -212,7 +214,7 @@ struct DevelopView: View {
     @ViewBuilder
     private var previewModePicker: some View {
         if isSDROnly {
-            Text(settings.sdrTransferFunction == .sRGB ? "SDR sRGB" : "SDR γ2.2")
+            Text("SDR \(settings.sdrTransferFunction.shortLabel)")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.5))
                 .accessibilityLabel("SDR only. HDR comparison is unavailable with the current settings.")
@@ -288,9 +290,24 @@ struct DevelopView: View {
         .accessibilityLabel("More")
     }
 
-    private var exportButton: some View {
-        Button {
-            reExportToPhotos()
+    private var exportMenu: some View {
+        Menu {
+            Button {
+                reExportToPhotos(as: .hdr)
+            } label: {
+                Text("Export HDR")
+                Text(hdrExportSubtitle)
+                Image(systemName: "sparkles")
+            }
+            .disabled(!settings.rendersHDR)
+
+            Button {
+                reExportToPhotos(as: .sdr)
+            } label: {
+                Text("Export SDR")
+                Text("\(settings.sdrExportFormat.displayName) · \(settings.sdrTransferFunction.shortLabel)")
+                Image(systemName: "photo")
+            }
         } label: {
             Text("Export")
                 .fontWeight(.semibold)
@@ -300,6 +317,11 @@ struct DevelopView: View {
                 }
         }
         .disabled(activeDNGData == nil || isExporting)
+    }
+
+    private var hdrExportSubtitle: String {
+        guard settings.rendersHDR else { return "Set HDR Peak above 0 EV" }
+        return String(format: "%@ · +%.2f EV", settings.hdrExportFormat.displayName, settings.hdrPeakStops)
     }
 
     private var rawShareURL: URL? {
@@ -313,7 +335,7 @@ struct DevelopView: View {
         if let url {
             shareItem = ShareSheetItem(urls: [url])
         } else {
-            statusMessage = "That file is no longer available."
+            showStatus("That file is no longer available.")
         }
     }
 
@@ -497,7 +519,7 @@ struct DevelopView: View {
     private func splitOverlay(width: CGFloat) -> some View {
         ZStack(alignment: .top) {
             HStack {
-                Text("SDR (γ2.2)")
+                Text("SDR (\(settings.sdrTransferFunction.shortLabel))")
                     .font(.caption2.bold())
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -558,7 +580,7 @@ struct DevelopView: View {
     private func selectRecord(_ record: CapturedPhotoRecord) {
         selectedRecord = record
         activeImportURL = nil
-        statusMessage = nil
+        showStatus(nil)
         // Clear immediately so Export can never pair the previous photo's DNG with this record.
         activeDNGData = nil
         resetZoom()
@@ -569,16 +591,19 @@ struct DevelopView: View {
 
     // MARK: - RAW Decode
 
-    private var rawDemosaicTrigger: String {
-        Self.rawDemosaicKey(settings)
-    }
-
     /// The settings `CIRAWFilter` consumes; any change requires a re-demosaic.
-    private static func rawDemosaicKey(_ settings: PrismSettings) -> String {
-        """
-        \(settings.luminanceNoiseReduction)|\(settings.colorNoiseReduction)|\
-        \(settings.lensCorrectionEnabled)|\(settings.highlightRecoveryEnabled)
-        """
+    private struct DemosaicSettings: Equatable {
+        let luminanceNoiseReduction: Float
+        let colorNoiseReduction: Float
+        let lensCorrectionEnabled: Bool
+        let highlightRecoveryEnabled: Bool
+
+        init(_ settings: PrismSettings) {
+            luminanceNoiseReduction = settings.luminanceNoiseReduction
+            colorNoiseReduction = settings.colorNoiseReduction
+            lensCorrectionEnabled = settings.lensCorrectionEnabled
+            highlightRecoveryEnabled = settings.highlightRecoveryEnabled
+        }
     }
 
     /// Where the DNG bytes for a decode come from. Disk reads always happen off the main thread.
@@ -630,7 +655,7 @@ struct DevelopView: View {
                 guard !Task.isCancelled else { return }
                 guard let loaded else {
                     isDecoding = false
-                    statusMessage = "Could not read the imported DNG."
+                    showStatus("Could not read the imported DNG.")
                     return
                 }
                 activeImportURL = shareable ? url : nil
@@ -663,12 +688,12 @@ struct DevelopView: View {
                 linearPreviewTexture = decoded.texture
                 isDecoding = false
                 // A RAW setting changed while this decode ran (e.g. while the DNG was loading): catch up.
-                if Self.rawDemosaicKey(decodeSettings) != rawDemosaicTrigger {
+                if DemosaicSettings(decodeSettings) != DemosaicSettings(settings) {
                     scheduleDecode(.data(dngData))
                 }
             case .failure(let error):
                 isDecoding = false
-                statusMessage = error.localizedDescription
+                showStatus(error.localizedDescription)
             }
         }
     }
@@ -696,74 +721,94 @@ struct DevelopView: View {
 
     // MARK: - Export & Delete
 
-    private func reExportToPhotos() {
+    /// Exports the current grade as HDR or SDR. `settings` stay untouched, so both can be exported in turn.
+    private func reExportToPhotos(as range: ExportDynamicRange) {
         guard let dng = activeDNGData else { return }
         isExporting = true
-        statusMessage = "Rendering full-res RAW through Prism…"
+        showStatus("Rendering full-res RAW through Prism…")
         let currentSettings = settings
         let sourceRecord = selectedRecord
-        let processor = rawProcessor
-        let exporter = photoExporter
 
-        Task.detached(priority: .userInitiated) {
+        Task(priority: .userInitiated) {
             do {
-                let processed = try processor.processRAWForExport(dngData: dng, settings: currentSettings)
-                let exportedBytes = try await exporter.exportToPhotos(
-                    result: processed,
-                    rawDNGData: dng,
-                    settings: currentSettings
+                let exported = try await Self.exportAndSave(
+                    dngData: dng,
+                    sourceRecord: sourceRecord,
+                    settings: currentSettings,
+                    range: range,
+                    processor: rawProcessor,
+                    exporter: photoExporter
                 )
-
-                // Persist the re-export so the gallery grid shows the new rendition, settings, and
-                // exact shareable file. Imported DNGs become new gallery records on first export.
-                let store = GalleryStore.shared
-                let persisted: CapturedPhotoRecord?
-                if let record = sourceRecord {
-                    persisted = store.update(
-                        record: record,
-                        exportedData: exportedBytes,
-                        settings: currentSettings,
-                        metrics: processed.hdrMetrics
-                    )
-                } else {
-                    persisted = store.saveCapture(
-                        rawDNGData: dng,
-                        exportedData: exportedBytes,
-                        settings: currentSettings,
-                        metrics: processed.hdrMetrics
-                    )
+                records = exported.records
+                // Only re-point the selection if the user is still on the exported photo.
+                if let record = exported.record, selectedRecord?.id == sourceRecord?.id {
+                    selectedRecord = record
+                    activeImportURL = nil
                 }
-                let refreshed = store.loadRecords()
-
-                await MainActor.run {
-                    self.records = refreshed
-                    // Only re-point the selection if the user is still on the exported photo.
-                    if let persisted, self.selectedRecord?.id == sourceRecord?.id {
-                        self.selectedRecord = persisted
-                        self.activeImportURL = nil
-                    }
-                    self.isExporting = false
-                    if currentSettings.exportFormat.includesHDRGainMap && currentSettings.hdrPeakStops > 0.05 {
-                        self.statusMessage = String(
-                            format: "Exported HDR (+%.2f EV · %.1f%% HDR) + γ2.2 SDR",
-                            processed.hdrMetrics.peakStopsAboveSDR,
-                            processed.hdrMetrics.percentPixelsInHDR
-                        )
-                    } else {
-                        let tfLabel = currentSettings.sdrTransferFunction == .sRGB ? "sRGB" : "γ2.2"
-                        self.statusMessage = "Exported \(tfLabel) SDR photo"
-                    }
-                }
-                try? await Task.sleep(nanoseconds: 2_800_000_000)
-                await MainActor.run {
-                    self.statusMessage = nil
-                }
+                isExporting = false
+                let summary = exported.metrics.exportSummary(for: range, settings: currentSettings)
+                showStatus("Exported \(summary)", dismissAfter: .seconds(2.8))
             } catch {
-                await MainActor.run {
-                    self.isExporting = false
-                    self.statusMessage = "Export failed: \(error.localizedDescription)"
-                }
+                isExporting = false
+                showStatus("Export failed: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// Renders and exports off the main actor, then persists the result so the gallery grid shows the new
+    /// rendition, settings, and exact shareable file. Imported DNGs become new gallery records on first export.
+    /// Returns only records and metrics, so every full-resolution texture and encoded buffer is released as
+    /// soon as the photo is saved.
+    @concurrent
+    nonisolated private static func exportAndSave(
+        dngData: Data,
+        sourceRecord: CapturedPhotoRecord?,
+        settings: PrismSettings,
+        range: ExportDynamicRange,
+        processor: RAWProcessor,
+        exporter: PhotoExporter
+    ) async throws -> (record: CapturedPhotoRecord?, records: [CapturedPhotoRecord], metrics: HDRFrameMetrics) {
+        let processed = try processor.processRAWForExport(dngData: dngData, settings: settings, range: range)
+        let exportedBytes = try await exporter.exportToPhotos(
+            result: processed,
+            rawDNGData: dngData,
+            settings: settings,
+            range: range
+        )
+        let fileFormat = settings.exportFileFormat(for: range)
+
+        let store = GalleryStore.shared
+        let record: CapturedPhotoRecord?
+        if let sourceRecord {
+            record = store.update(
+                record: sourceRecord,
+                exportedData: exportedBytes,
+                fileFormat: fileFormat,
+                settings: settings,
+                metrics: processed.hdrMetrics
+            )
+        } else {
+            record = store.saveCapture(
+                rawDNGData: dngData,
+                exportedData: exportedBytes,
+                fileFormat: fileFormat,
+                settings: settings,
+                metrics: processed.hdrMetrics
+            )
+        }
+        return (record, store.loadRecords(), processed.hdrMetrics)
+    }
+
+    /// Replaces the status message and any pending dismissal, so an older timer never clears a newer message.
+    private func showStatus(_ message: String?, dismissAfter delay: Duration? = nil) {
+        statusTask?.cancel()
+        statusTask = nil
+        statusMessage = message
+        guard let delay else { return }
+        statusTask = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            statusMessage = nil
         }
     }
 
