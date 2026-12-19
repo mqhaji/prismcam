@@ -100,24 +100,52 @@ public enum PrismPrimaryAuthoring {
 
     // MARK: - Public API
 
+    /// Exact Prism Default matrices (closed form, no solver).
+    private static let prismDefaultResolved: PrismResolvedMatrices = {
+        let inset = prismDefaultInset
+        let outset = inv3(inset) ?? prismDefaultOutset
+        let insetToXYZ = m3mul(m709ToXYZ, outset)
+        return PrismResolvedMatrices(
+            insetRowMajor: inset,
+            outsetRowMajor: outset,
+            insetToXYZRowMajor: insetToXYZ,
+            yWeights: Array(insetToXYZ[3..<6]),
+            boundaryToeMarginPercent: boundaryToeMargin(inset)
+        )
+    }()
+
+    private static func cacheKey(for flight: PrismFlightSettings) -> String {
+        "\(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")"
+    }
+
+    /// Returns the matrices only when they are available without running the Oklab LM solver
+    /// (exact Prism Default or a solver-cache hit). Cheap enough for the main thread; on `nil`,
+    /// call `resolve(_:)` off the main thread.
+    public static func cachedResolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices? {
+        if flight == .prismDefault {
+            return prismDefaultResolved
+        }
+        return solverCache.get(cacheKey(for: flight))
+    }
+
+    /// Runs `resolve(_:)` on a detached background task so a solver cache miss never blocks the caller's actor.
+    public static func resolveInBackground(_ flight: PrismFlightSettings) async -> PrismResolvedMatrices {
+        await Task.detached(priority: .userInitiated) {
+            resolve(flight)
+        }.value
+    }
+
     /// Resolves `PrismFlightSettings` into exact inset, outset, insetToXYZ, and yWeights matrices.
+    /// May run the 6×6 Levenberg–Marquardt solver on a cache miss: prefer `cachedResolve(_:)` +
+    /// a background task from UI code.
     public static func resolve(_ flight: PrismFlightSettings) -> PrismResolvedMatrices {
         // Fast path for exact Prism Default
         if flight == .prismDefault {
-            let inset = prismDefaultInset
-            let outset = inv3(inset) ?? prismDefaultOutset
-            let insetToXYZ = m3mul(m709ToXYZ, outset)
-            return PrismResolvedMatrices(
-                insetRowMajor: inset,
-                outsetRowMajor: outset,
-                insetToXYZRowMajor: insetToXYZ,
-                yWeights: Array(insetToXYZ[3..<6]),
-                boundaryToeMarginPercent: boundaryToeMargin(inset)
-            )
+            return prismDefaultResolved
         }
 
-        let cacheKey = "\(flight.gamut.rawValue)|\(flight.strength)|\(flight.rAtten)|\(flight.rHue)|\(flight.gAtten)|\(flight.gHue)|\(flight.bAtten)|\(flight.bHue)|\(flight.importedInsetRowMajor?.description ?? "nil")"
-        if let cached = solverCache.get(cacheKey) {
+        let key = cacheKey(for: flight)
+        if let cached = solverCache.get(key) {
             return cached
         }
 
@@ -145,7 +173,7 @@ public enum PrismPrimaryAuthoring {
             yWeights: Array(insetToXYZ[3..<6]),
             boundaryToeMarginPercent: boundaryToeMargin(inset)
         )
-        solverCache.set(cacheKey, value: resolved)
+        solverCache.set(key, value: resolved)
         return resolved
     }
 

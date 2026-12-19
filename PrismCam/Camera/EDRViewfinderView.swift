@@ -23,7 +23,12 @@ public struct EDRViewfinderView: UIViewRepresentable {
     public let splitPosition: Float
     public let showHDRHighlights: Bool
     public let previewSDRMode: Bool
-    public var onTapToFocus: ((CGPoint) -> Void)?
+    /// Stops the 60fps render loop entirely (e.g. while the Gallery covers the camera).
+    public let isPaused: Bool
+    /// Focus callbacks receive the AVFoundation point of interest and the touch location in the view.
+    public typealias FocusHandler = (_ pointOfInterest: CGPoint, _ location: CGPoint) -> Void
+    public var onTapToFocus: FocusHandler?
+    public var onLongPressToLock: FocusHandler?
 
     public init(
         frameBox: LiveFrameBox,
@@ -32,7 +37,9 @@ public struct EDRViewfinderView: UIViewRepresentable {
         splitPosition: Float = 0.0,
         showHDRHighlights: Bool = false,
         previewSDRMode: Bool = false,
-        onTapToFocus: ((CGPoint) -> Void)? = nil
+        isPaused: Bool = false,
+        onTapToFocus: FocusHandler? = nil,
+        onLongPressToLock: FocusHandler? = nil
     ) {
         self.frameBox = frameBox
         self.settings = settings
@@ -40,11 +47,13 @@ public struct EDRViewfinderView: UIViewRepresentable {
         self.splitPosition = splitPosition
         self.showHDRHighlights = showHDRHighlights
         self.previewSDRMode = previewSDRMode
+        self.isPaused = isPaused
         self.onTapToFocus = onTapToFocus
+        self.onLongPressToLock = onLongPressToLock
     }
 
     public func makeCoordinator() -> Coordinator {
-        Coordinator(frameBox: frameBox, onTapToFocus: onTapToFocus)
+        Coordinator(frameBox: frameBox)
     }
 
     public func makeUIView(context: Context) -> MTKView {
@@ -54,7 +63,7 @@ public struct EDRViewfinderView: UIViewRepresentable {
         view.framebufferOnly = false
         view.preferredFramesPerSecond = 60
         view.enableSetNeedsDisplay = false
-        view.isPaused = false
+        view.isPaused = isPaused
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.backgroundColor = .black
 
@@ -68,6 +77,11 @@ public struct EDRViewfinderView: UIViewRepresentable {
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         view.addGestureRecognizer(tap)
+        let longPress = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handleLongPress(_:))
+        )
+        view.addGestureRecognizer(longPress)
 
         context.coordinator.update(
             settings: settings,
@@ -75,7 +89,8 @@ public struct EDRViewfinderView: UIViewRepresentable {
             splitPosition: splitPosition,
             showHDRHighlights: showHDRHighlights,
             previewSDRMode: previewSDRMode,
-            onTapToFocus: onTapToFocus
+            onTapToFocus: onTapToFocus,
+            onLongPressToLock: onLongPressToLock
         )
         return view
     }
@@ -87,8 +102,12 @@ public struct EDRViewfinderView: UIViewRepresentable {
             splitPosition: splitPosition,
             showHDRHighlights: showHDRHighlights,
             previewSDRMode: previewSDRMode,
-            onTapToFocus: onTapToFocus
+            onTapToFocus: onTapToFocus,
+            onLongPressToLock: onLongPressToLock
         )
+        if uiView.isPaused != isPaused {
+            uiView.isPaused = isPaused
+        }
     }
 
     public final class Coordinator: NSObject, MTKViewDelegate {
@@ -101,11 +120,11 @@ public struct EDRViewfinderView: UIViewRepresentable {
         private var splitPosition: Float = 0.0
         private var showHDRHighlights = false
         private var previewSDRMode = false
-        private var onTapToFocus: ((CGPoint) -> Void)?
+        private var onTapToFocus: FocusHandler?
+        private var onLongPressToLock: FocusHandler?
 
-        init(frameBox: LiveFrameBox, onTapToFocus: ((CGPoint) -> Void)?) {
+        init(frameBox: LiveFrameBox) {
             self.frameBox = frameBox
-            self.onTapToFocus = onTapToFocus
             super.init()
             CVMetalTextureCacheCreate(nil, nil, engine.device, nil, &textureCache)
         }
@@ -116,7 +135,8 @@ public struct EDRViewfinderView: UIViewRepresentable {
             splitPosition: Float,
             showHDRHighlights: Bool,
             previewSDRMode: Bool,
-            onTapToFocus: ((CGPoint) -> Void)?
+            onTapToFocus: FocusHandler?,
+            onLongPressToLock: FocusHandler?
         ) {
             self.settings = settings
             self.resolved = resolved
@@ -124,16 +144,28 @@ public struct EDRViewfinderView: UIViewRepresentable {
             self.showHDRHighlights = showHDRHighlights
             self.previewSDRMode = previewSDRMode
             self.onTapToFocus = onTapToFocus
+            self.onLongPressToLock = onLongPressToLock
         }
 
         @MainActor
         @objc func handleTap(_ recognizer: UITapGestureRecognizer) {
+            notify(onTapToFocus, from: recognizer)
+        }
+
+        @MainActor
+        @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            notify(onLongPressToLock, from: recognizer)
+        }
+
+        @MainActor
+        private func notify(_ handler: FocusHandler?, from recognizer: UIGestureRecognizer) {
             guard let view = recognizer.view, view.bounds.width > 0, view.bounds.height > 0 else { return }
             let loc = recognizer.location(in: view)
             // Portrait camera coordinates: AVFoundation expects (y/h, 1 - x/w) in landscape-right sensor space
             let nx = max(0, min(1, loc.y / view.bounds.height))
             let ny = max(0, min(1, 1.0 - loc.x / view.bounds.width))
-            onTapToFocus?(CGPoint(x: nx, y: ny))
+            handler?(CGPoint(x: nx, y: ny), loc)
         }
 
         public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -263,6 +295,7 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
     public let splitPosition: Float
     public let showHDRHighlights: Bool
     public let previewSDRMode: Bool
+    var zoom: PhotoZoom = .identity
 
     public func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -289,22 +322,27 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
             resolved: resolvedMatrices,
             splitPosition: splitPosition,
             showHDRHighlights: showHDRHighlights,
-            previewSDRMode: previewSDRMode
+            previewSDRMode: previewSDRMode,
+            zoom: zoom
         )
         view.setNeedsDisplay()
         return view
     }
 
     public func updateUIView(_ uiView: MTKView, context: Context) {
-        context.coordinator.update(
+        let changed = context.coordinator.update(
             texture: linearTexture,
             settings: settings,
             resolved: resolvedMatrices,
             splitPosition: splitPosition,
             showHDRHighlights: showHDRHighlights,
-            previewSDRMode: previewSDRMode
+            previewSDRMode: previewSDRMode,
+            zoom: zoom
         )
-        uiView.setNeedsDisplay()
+        // Skip redundant Metal redraws on unrelated SwiftUI updates (sheets, toasts, export state).
+        if changed {
+            uiView.setNeedsDisplay()
+        }
     }
 
     public final class Coordinator: NSObject, MTKViewDelegate {
@@ -315,21 +353,35 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
         private var splitPosition: Float = 0.0
         private var showHDRHighlights = false
         private var previewSDRMode = false
+        private var zoom = PhotoZoom.identity
 
+        /// Stores the inputs and returns whether any of them changed since the last draw request.
+        @discardableResult
         func update(
             texture: MTLTexture?,
             settings: PrismSettings,
             resolved: PrismResolvedMatrices,
             splitPosition: Float,
             showHDRHighlights: Bool,
-            previewSDRMode: Bool
-        ) {
+            previewSDRMode: Bool,
+            zoom: PhotoZoom
+        ) -> Bool {
+            let changed = texture !== self.texture
+                || settings != self.settings
+                || resolved != self.resolved
+                || splitPosition != self.splitPosition
+                || showHDRHighlights != self.showHDRHighlights
+                || previewSDRMode != self.previewSDRMode
+                || zoom != self.zoom
+            guard changed else { return false }
             self.texture = texture
             self.settings = settings
             self.resolved = resolved
             self.splitPosition = splitPosition
             self.showHDRHighlights = showHDRHighlights
             self.previewSDRMode = previewSDRMode
+            self.zoom = zoom
+            return true
         }
 
         public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -359,6 +411,13 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
                 scale.y = -(imgAspect / viewAspect)
             }
 
+            // Zoom / pan while sampling: a canvas point `v` shows photo point `(v - offset) / zoom`.
+            scale /= Float(max(zoom.scale, 1))
+            let pan = SIMD2<Float>(
+                Float(zoom.offset.width / max(view.bounds.width, 1)),
+                Float(zoom.offset.height / max(view.bounds.height, 1))
+            )
+
             let screenHeadroom = Float(view.window?.screen.currentEDRHeadroom ?? 1.0)
             let desiredPeak = (settings.exportFormat.includesHDRGainMap && !previewSDRMode)
                 ? min(settings.hdrPeakLinear, max(1.0, screenHeadroom))
@@ -378,7 +437,7 @@ public struct EDRStaticPreviewView: UIViewRepresentable {
 
             var xform = PreviewTransformUniforms(
                 scale: scale,
-                offset: .zero,
+                offset: -pan * scale,
                 rotation: 0,
                 mirrorX: 0,
                 inputType: 0,

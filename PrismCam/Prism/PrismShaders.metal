@@ -52,7 +52,17 @@ struct PrismUniforms {
     float4 chromaParams;  // x = saturation, y = highlight_saturation, z = splitPosition, w = displayHeadroom
     int4   modes;         // x = contrast_function, y = shoulder_mode, z = output_gamut_mode, w = input_gamut_mode
     int4   flags;         // x = gamut_expansion_guard, y = outputTransferMode (0=linear,1=gamma22,2=sRGB), z = gamutWarning, w = sdrPreviewClip
+
+    float4 wbCol0;        // white balance trim (linear BT.709 -> linear BT.709), applied before exposure
+    float4 wbCol1;
+    float4 wbCol2;
 };
+
+// White balance trim followed by the exposure multiplier. Shared by export and preview.
+static inline float3 applyWhiteBalanceAndExposure(float3 linear709, constant PrismUniforms& u) {
+    const float3x3 wbMatrix = float3x3(u.wbCol0.xyz, u.wbCol1.xyz, u.wbCol2.xyz);
+    return (wbMatrix * linear709) * u.yWeights.w;
+}
 
 struct PrismConfig {
     float tone_map_peak;
@@ -561,7 +571,7 @@ kernel void prismTonemapCompute(
     if (gid.x >= outTexture.get_width() || gid.y >= outTexture.get_height()) return;
 
     float4 src = inTexture.read(gid);
-    float3 linear709 = src.rgb * uniforms.yWeights.w; // exposure multiplier
+    float3 linear709 = applyWhiteBalanceAndExposure(src.rgb, uniforms);
 
     PrismConfig cfg = unpackConfig(uniforms);
     float3 mapped709 = prismBT709(linear709, cfg);
@@ -751,7 +761,7 @@ fragment float4 prismPreviewFragment(
         linear709 = tex0.sample(linearSampler, uv).rgb;
     }
 
-    linear709 *= uniforms.yWeights.w; // exposure
+    linear709 = applyWhiteBalanceAndExposure(linear709, uniforms);
 
     PrismConfig cfg = unpackConfig(uniforms);
 

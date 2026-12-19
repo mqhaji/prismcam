@@ -3,13 +3,14 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
 		B00100010001000100000001 /* PrismCamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000001 /* PrismCamApp.swift */; };
 		B00100010001000100000002 /* PrismConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000002 /* PrismConfig.swift */; };
 		B00100010001000100000003 /* PrismPrimaryAuthoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000003 /* PrismPrimaryAuthoring.swift */; };
+		B00100010001000100000024 /* PrismWhiteBalance.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000024 /* PrismWhiteBalance.swift */; };
 		B00100010001000100000004 /* PrismShaders.metal in Resources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000004 /* PrismShaders.metal */; };
 		B00100010001000100000005 /* ColorSpaceFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000005 /* ColorSpaceFactory.swift */; };
 		B00100010001000100000006 /* PrismMetalEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000006 /* PrismMetalEngine.swift */; };
@@ -21,6 +22,11 @@
 		B00100010001000100000012 /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000012 /* CameraScreen.swift */; };
 		B00100010001000100000013 /* PrismControlsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000013 /* PrismControlsSheet.swift */; };
 		B00100010001000100000014 /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000014 /* DevelopView.swift */; };
+		B00100010001000100000021 /* PreviewDisplayMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000021 /* PreviewDisplayMode.swift */; };
+		B00100010001000100000026 /* PhotoZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000026 /* PhotoZoom.swift */; };
+		B00100010001000100000022 /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000022 /* GalleryView.swift */; };
+		B00100010001000100000023 /* PhotosStyleEditorDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000023 /* PhotosStyleEditorDock.swift */; };
+		B00100010001000100000025 /* ExportOptionsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000025 /* ExportOptionsSheet.swift */; };
 		B00100010001000100000015 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000015 /* Assets.xcassets */; };
 		B00100010001000100000020 /* PrismMathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00100010001000100000020 /* PrismMathTests.swift */; };
 /* End PBXBuildFile section */
@@ -39,6 +45,7 @@
 		F00100010001000100000001 /* PrismCamApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismCamApp.swift; sourceTree = "<group>"; };
 		F00100010001000100000002 /* PrismConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismConfig.swift; sourceTree = "<group>"; };
 		F00100010001000100000003 /* PrismPrimaryAuthoring.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismPrimaryAuthoring.swift; sourceTree = "<group>"; };
+		F00100010001000100000024 /* PrismWhiteBalance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismWhiteBalance.swift; sourceTree = "<group>"; };
 		F00100010001000100000004 /* PrismShaders.metal */ = {isa = PBXFileReference; explicitFileType = text; path = PrismShaders.metal; sourceTree = "<group>"; };
 		F00100010001000100000005 /* ColorSpaceFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorSpaceFactory.swift; sourceTree = "<group>"; };
 		F00100010001000100000006 /* PrismMetalEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismMetalEngine.swift; sourceTree = "<group>"; };
@@ -50,6 +57,11 @@
 		F00100010001000100000012 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
 		F00100010001000100000013 /* PrismControlsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismControlsSheet.swift; sourceTree = "<group>"; };
 		F00100010001000100000014 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
+		F00100010001000100000021 /* PreviewDisplayMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewDisplayMode.swift; sourceTree = "<group>"; };
+		F00100010001000100000026 /* PhotoZoom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoZoom.swift; sourceTree = "<group>"; };
+		F00100010001000100000022 /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
+		F00100010001000100000023 /* PhotosStyleEditorDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosStyleEditorDock.swift; sourceTree = "<group>"; };
+		F00100010001000100000025 /* ExportOptionsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportOptionsSheet.swift; sourceTree = "<group>"; };
 		F00100010001000100000015 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F00100010001000100000016 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F00100010001000100000020 /* PrismMathTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrismMathTests.swift; sourceTree = "<group>"; };
@@ -75,7 +87,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		G00100010001000100000001 /* Root */ = {
+		G00100010001000100000001 = {
 			isa = PBXGroup;
 			children = (
 				G00100010001000100000002 /* PrismCam */,
@@ -103,6 +115,7 @@
 			children = (
 				F00100010001000100000002 /* PrismConfig.swift */,
 				F00100010001000100000003 /* PrismPrimaryAuthoring.swift */,
+				F00100010001000100000024 /* PrismWhiteBalance.swift */,
 				F00100010001000100000004 /* PrismShaders.metal */,
 			);
 			path = Prism;
@@ -135,6 +148,11 @@
 				F00100010001000100000012 /* CameraScreen.swift */,
 				F00100010001000100000013 /* PrismControlsSheet.swift */,
 				F00100010001000100000014 /* DevelopView.swift */,
+				F00100010001000100000021 /* PreviewDisplayMode.swift */,
+				F00100010001000100000026 /* PhotoZoom.swift */,
+				F00100010001000100000022 /* GalleryView.swift */,
+				F00100010001000100000023 /* PhotosStyleEditorDock.swift */,
+				F00100010001000100000025 /* ExportOptionsSheet.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -228,7 +246,7 @@
 				en,
 				Base,
 			);
-			mainGroup = G00100010001000100000001 /* Root */;
+			mainGroup = G00100010001000100000001;
 			productRefGroup = G00100010001000100000009 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -259,6 +277,7 @@
 				B00100010001000100000001 /* PrismCamApp.swift in Sources */,
 				B00100010001000100000002 /* PrismConfig.swift in Sources */,
 				B00100010001000100000003 /* PrismPrimaryAuthoring.swift in Sources */,
+				B00100010001000100000024 /* PrismWhiteBalance.swift in Sources */,
 				B00100010001000100000005 /* ColorSpaceFactory.swift in Sources */,
 				B00100010001000100000006 /* PrismMetalEngine.swift in Sources */,
 				B00100010001000100000007 /* RAWProcessor.swift in Sources */,
@@ -269,6 +288,11 @@
 				B00100010001000100000012 /* CameraScreen.swift in Sources */,
 				B00100010001000100000013 /* PrismControlsSheet.swift in Sources */,
 				B00100010001000100000014 /* DevelopView.swift in Sources */,
+				B00100010001000100000021 /* PreviewDisplayMode.swift in Sources */,
+				B00100010001000100000026 /* PhotoZoom.swift in Sources */,
+				B00100010001000100000022 /* GalleryView.swift in Sources */,
+				B00100010001000100000023 /* PhotosStyleEditorDock.swift in Sources */,
+				B00100010001000100000025 /* ExportOptionsSheet.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -330,6 +354,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = F452426YH3;
 				INFOPLIST_FILE = PrismCam/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -337,7 +362,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				MTL_FAST_MATH = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.musahaji.prismcam;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -350,6 +375,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = F452426YH3;
 				INFOPLIST_FILE = PrismCam/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -357,7 +383,7 @@
 				);
 				MARKETING_VERSION = 1.0;
 				MTL_FAST_MATH = NO;
-				PRODUCT_BUNDLE_IDENTIFIER = com.prismcam.app;
+				PRODUCT_BUNDLE_IDENTIFIER = com.musahaji.prismcam;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;

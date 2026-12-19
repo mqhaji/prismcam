@@ -42,12 +42,15 @@ public final class RAWProcessor: @unchecked Sendable {
         self.engine = engine
     }
 
-    /// Demosaics a DNG into an unbounded 32-bit float linear BT.709 Metal texture.
+    /// Demosaics a DNG into an unbounded float linear BT.709 Metal texture.
     /// Re-usable in the RAW Lab so adjusting Prism sliders doesn't re-demosaic the DNG!
+    /// - Parameter pixelFormat: `.rgba32Float` (default) for full-fidelity export; the interactive RAW Lab
+    ///   preview passes `.rgba16Float` (still unbounded: negatives and values up to 65504) to cut GPU memory 2×.
     public func decodeLinearRAWToTexture(
         dngData: Data,
         settings: PrismSettings,
-        scaleFactor: Float = 1.0
+        scaleFactor: Float = 1.0,
+        pixelFormat: MTLPixelFormat = .rgba32Float
     ) throws -> (texture: MTLTexture, metadata: [String: Any], asShotTemp: Float, asShotTint: Float) {
         guard let rawFilter = CIRAWFilter(imageData: dngData, identifierHint: UTType.rawImage.identifier) else {
             throw ProcessingError.invalidRAWData
@@ -91,15 +94,10 @@ public final class RAWProcessor: @unchecked Sendable {
 
         rawFilter.scaleFactor = max(0.1, min(1.0, scaleFactor))
 
-        // 3. Preserve camera As-Shot white balance + optional user temp/tint offsets
+        // 3. Always demosaic at the camera's as-shot white balance. User temp / tint trims are applied
+        // on the GPU (`PrismWhiteBalance`), so they never need a new demosaic.
         let asShotTemp = rawFilter.neutralTemperature
         let asShotTint = rawFilter.neutralTint
-        if settings.whiteBalanceTempOffset != 0 {
-            rawFilter.neutralTemperature = max(2000, min(50000, asShotTemp + settings.whiteBalanceTempOffset))
-        }
-        if settings.whiteBalanceTintOffset != 0 {
-            rawFilter.neutralTint = max(-150, min(150, asShotTint + settings.whiteBalanceTintOffset))
-        }
 
         // Read metadata and ensure upright orientation is baked into the pixels
         var metadata = (rawFilter.properties as? [String: Any]) ?? [:]
@@ -127,8 +125,8 @@ public final class RAWProcessor: @unchecked Sendable {
         let width = Int(extent.width)
         let height = Int(extent.height)
 
-        // Render linear BT.709 into full 32-bit float texture (preserving negative wide-gamut & >1.0 HDR values!)
-        let linearTex = try engine.makeFloatTexture(width: width, height: height, pixelFormat: .rgba32Float)
+        // Render linear BT.709 into a float texture (preserving negative wide-gamut & >1.0 HDR values!)
+        let linearTex = try engine.makeFloatTexture(width: width, height: height, pixelFormat: pixelFormat)
         guard let cb = engine.commandQueue.makeCommandBuffer() else {
             throw PrismMetalEngine.EngineError.commandBufferFailed("Could not create command buffer for RAW render")
         }

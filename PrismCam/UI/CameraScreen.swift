@@ -4,19 +4,35 @@ import SwiftUI
 public struct CameraScreen: View {
     @StateObject private var camera = CameraManager()
     @State private var settings: PrismSettings = PrismSettings.loadSaved()
-    @State private var resolvedMatrices: PrismResolvedMatrices = PrismPrimaryAuthoring.resolve(PrismSettings.loadSaved().flight)
+    @State private var resolvedMatrices: PrismResolvedMatrices = PrismPrimaryAuthoring.resolve(.prismDefault)
+    @State private var resolveTask: Task<Void, Never>?
+    @State private var thumbnailTask: Task<Void, Never>?
+    @State private var reloadTask: Task<Void, Never>?
+    /// True while `CameraScreen` itself is on screen (between `onAppear` / `onDisappear`).
+    @State private var isScreenVisible = false
 
     @State private var showPrismSheet = false
-    @State private var showDevelopLab = false
+    @State private var showGallery = false
     @State private var showGrid = true
     @State private var showHDRHighlights = false
-    @State private var previewSDRMode = false
-    @State private var splitEnabled = false
+    @State private var previewMode: PreviewDisplayMode = .hdr
     @State private var splitPosition: Float = 0.5
 
     @State private var focusReticlePoint: CGPoint?
+    /// True while the reticle marks an AE/AF lock and therefore stays on screen.
+    @State private var isReticlePinned = false
+    @State private var reticleTask: Task<Void, Never>?
+    @State private var isShutterBlinking = false
+    @State private var shutterBlinkTask: Task<Void, Never>?
+
     @State private var recentRecords: [CapturedPhotoRecord] = GalleryStore.shared.loadRecords()
     @State private var latestThumbnail: UIImage?
+    @State private var latestThumbnailID: UUID?
+    /// A just-finished capture whose thumbnail should bounce in when it appears.
+    @State private var bouncingCaptureID: UUID?
+    @State private var thumbnailBounceCount = 0
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init() {}
 
@@ -32,22 +48,51 @@ public struct CameraScreen: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            isScreenVisible = true
             camera.onCaptureCompleted = { record in
-                recentRecords.insert(record, at: 0)
-                latestThumbnail = GalleryStore.shared.thumbnailImage(for: record)
+                // `onChange(of: recentRecords)` swaps the thumbnail.
+                bouncingCaptureID = record.id
+                recentRecords.insertNewestFirst(record)
+                // Saving may have pruned the oldest capture from disk.
+                reloadRecords()
             }
-            if let first = recentRecords.first {
-                latestThumbnail = GalleryStore.shared.thumbnailImage(for: first)
+            refreshLatestThumbnail()
+            reloadRecords()
+            scheduleResolve(settings.flight)
+            if !showGallery {
+                camera.start(captureMode: settings.captureMode)
             }
-            camera.start(captureMode: settings.captureMode)
         }
         .onDisappear {
+            isScreenVisible = false
+            resolveTask?.cancel()
+            thumbnailTask?.cancel()
+            reloadTask?.cancel()
             camera.stop()
         }
-        .onChange(of: settings) { _, newValue in
+        .onChange(of: settings) { oldValue, newValue in
             newValue.save()
-            resolvedMatrices = PrismPrimaryAuthoring.resolve(newValue.flight)
+            if oldValue.flight != newValue.flight {
+                scheduleResolve(newValue.flight)
+            }
             camera.updateCaptureMode(newValue.captureMode)
+        }
+        // `.fullScreenCover` does not fire `onDisappear` on the presenter, so pause the 60fps
+        // capture session + Metal viewfinder explicitly while the Gallery / RAW Lab is up.
+        .onChange(of: showGallery) { _, isShowing in
+            if isShowing {
+                // Let an in-flight shutter press finish; `onChange(of: camera.isCapturing)` stops afterwards.
+                if !camera.isCapturing {
+                    camera.stop()
+                }
+            } else {
+                resumeCameraIfVisible()
+            }
+        }
+        .onChange(of: camera.isCapturing) { _, capturing in
+            if !capturing && showGallery {
+                camera.stop()
+            }
         }
         .sheet(isPresented: $showPrismSheet) {
             PrismControlsSheet(settings: $settings, resolvedMatrices: resolvedMatrices)
@@ -55,11 +100,26 @@ public struct CameraScreen: View {
                 .presentationDragIndicator(.visible)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
-        .fullScreenCover(isPresented: $showDevelopLab) {
-            DevelopView(
+        .onChange(of: previewMode) { _, newMode in
+            if newMode == .sdr {
+                showHDRHighlights = false
+            }
+        }
+        .onChange(of: recentRecords) { _, _ in
+            refreshLatestThumbnail()
+        }
+        .onChange(of: camera.isAEAFocked) { _, isLocked in
+            // Unlocked by the pill or a lens switch (a tap elsewhere has already moved the reticle).
+            if !isLocked && isReticlePinned {
+                hideFocusReticle()
+            }
+        }
+        .fullScreenCover(isPresented: $showGallery, onDismiss: reloadRecords) {
+            // Straight to the last photo taken, with the grid behind its Back button.
+            GalleryView(
                 records: $recentRecords,
-                initialRecord: recentRecords.first,
-                defaultSettings: settings
+                defaultSettings: settings,
+                initialRecordID: recentRecords.newest?.id
             )
         }
         .alert("Camera Notice", isPresented: Binding(
@@ -88,18 +148,19 @@ public struct CameraScreen: View {
                         frameBox: camera.frameBox,
                         settings: settings,
                         resolvedMatrices: resolvedMatrices,
-                        splitPosition: splitEnabled ? splitPosition : 0.0,
-                        showHDRHighlights: showHDRHighlights,
-                        previewSDRMode: previewSDRMode,
-                        onTapToFocus: { normalized in
-                            camera.focusAndExpose(atNormalizedPoint: normalized)
+                        splitPosition: (effectiveMode == .split) ? splitPosition : 0.0,
+                        showHDRHighlights: (effectiveMode != .sdr) && showHDRHighlights,
+                        previewSDRMode: (effectiveMode == .sdr),
+                        isPaused: showGallery,
+                        onTapToFocus: { pointOfInterest, location in
+                            camera.focusAndExpose(atNormalizedPoint: pointOfInterest)
+                            showFocusReticle(at: location, pinned: false)
+                        },
+                        onLongPressToLock: { pointOfInterest, location in
+                            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                            camera.focusAndExpose(atNormalizedPoint: pointOfInterest, lock: true)
+                            showFocusReticle(at: location, pinned: true)
                         }
-                    )
-                    .simultaneousGesture(
-                        SpatialTapGesture()
-                            .onEnded { value in
-                                showFocusReticle(at: value.location)
-                            }
                     )
 
                     if showGrid {
@@ -113,12 +174,21 @@ public struct CameraScreen: View {
                             .allowsHitTesting(false)
                     }
 
-                    if splitEnabled {
+                    // Shutter blink: the preview goes black for a moment as the frame is taken.
+                    Color.black
+                        .opacity(isShutterBlinking ? 1 : 0)
+                        .allowsHitTesting(false)
+
+                    if effectiveMode == .split {
                         splitSliderOverlay(width: geo.size.width)
                     }
 
-                    // Status toast pill (developing / saved metrics)
-                    VStack {
+                    // AE/AF lock + status toast (developing / saved metrics) on top, lenses at the bottom
+                    VStack(spacing: 8) {
+                        if camera.isAEAFocked {
+                            aeafLockPill
+                                .transition(.opacity)
+                        }
                         if let banner = camera.statusBanner {
                             Text(banner)
                                 .font(.caption.weight(.semibold))
@@ -126,24 +196,32 @@ public struct CameraScreen: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
-                                .padding(.top, 10)
+                                .allowsHitTesting(false)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                         Spacer()
-                        if showHDRHighlights {
+                        if effectiveMode != .sdr && showHDRHighlights {
                             Text("HDR >1.0 Highlight Overlay")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.pink)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(Color.black.opacity(0.65), in: Capsule())
-                                .padding(.bottom, 8)
+                                .allowsHitTesting(false)
+                        }
+                        if camera.availableLenses.count > 1 {
+                            lensSwitcher
                         }
                     }
+                    .padding(.vertical, 10)
                     .animation(.easeInOut(duration: 0.2), value: camera.statusBanner)
+                    .animation(.easeInOut(duration: 0.2), value: camera.isAEAFocked)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
+            // Match the 4:3 sensor frame so overlays and focus points line up with the image itself.
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 4)
 
             bottomControlDeck
@@ -173,14 +251,14 @@ public struct CameraScreen: View {
             }
             .buttonStyle(.plain)
 
-            // HDR Headroom / SDR Preview quick toggle
+            // HDR / SDR preview pill: switches cleanly between .hdr and .sdr (never leaves split active in SDR)
             Button {
-                previewSDRMode.toggle()
+                previewMode = (previewMode == .sdr) ? .hdr : .sdr
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: previewSDRMode ? "sun.min" : "sparkles")
+                    Image(systemName: effectiveMode == .sdr ? "sun.min" : "sparkles")
                         .font(.caption2)
-                    if previewSDRMode || !settings.exportFormat.includesHDRGainMap || settings.hdrPeakStops <= 0.05 {
+                    if effectiveMode == .sdr {
                         Text("SDR γ2.2")
                             .font(.caption2.weight(.semibold))
                     } else {
@@ -188,36 +266,48 @@ public struct CameraScreen: View {
                             .font(.caption2.weight(.semibold))
                     }
                 }
-                .foregroundStyle(previewSDRMode ? .white : .yellow)
+                .foregroundStyle(effectiveMode == .sdr ? .white : .yellow)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
+            .disabled(isSDROnly)
+            .accessibilityLabel(effectiveMode == .sdr ? "SDR preview" : "HDR preview")
 
             Spacer()
 
-            // Split SDR | HDR compare toggle
-            Button {
-                splitEnabled.toggle()
-            } label: {
-                Image(systemName: "rectangle.split.2x1")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(splitEnabled ? .yellow : .white.opacity(0.85))
-                    .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(splitEnabled ? 0.2 : 0.08), in: Circle())
-            }
+            // Labeled viewfinder comparison & HDR overlay options (no cryptic unnamed icons)
+            Menu {
+                Button {
+                    previewMode = (previewMode == .split) ? .hdr : .split
+                } label: {
+                    Label(
+                        effectiveMode == .split ? "Exit SDR | HDR Split" : "SDR | HDR Split View",
+                        systemImage: effectiveMode == .split ? "checkmark.circle.fill" : "rectangle.split.2x1"
+                    )
+                }
+                .disabled(isSDROnly)
 
-            // HDR highlight overlay toggle
-            Button {
-                showHDRHighlights.toggle()
+                Button {
+                    showHDRHighlights.toggle()
+                } label: {
+                    Label(
+                        zebraActive ? "Hide HDR > 1.0 Map" : "Show HDR > 1.0 Map",
+                        systemImage: zebraActive ? "checkmark.circle.fill" : "sun.max"
+                    )
+                }
+                .disabled(effectiveMode == .sdr)
             } label: {
-                Image(systemName: "sun.max.trianglebadge.exclamationmark")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(showHDRHighlights ? .pink : .white.opacity(0.85))
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle((effectiveMode == .split || zebraActive) ? .yellow : .white.opacity(0.85))
                     .frame(width: 32, height: 32)
-                    .background(Color.white.opacity(showHDRHighlights ? 0.2 : 0.08), in: Circle())
+                    .background(Color.white.opacity((effectiveMode == .split || zebraActive) ? 0.2 : 0.08), in: Circle())
             }
+            .disabled(isSDROnly)
+            .opacity(isSDROnly ? 0.35 : 1.0)
+            .accessibilityLabel("Preview options")
 
             // Grid toggle
             Button {
@@ -243,6 +333,99 @@ public struct CameraScreen: View {
         }
     }
 
+    private var effectiveMode: PreviewDisplayMode {
+        previewMode.effective(for: settings)
+    }
+
+    private var isSDROnly: Bool {
+        PreviewDisplayMode.isSDROnly(settings)
+    }
+
+    private var zebraActive: Bool {
+        effectiveMode != .sdr && showHDRHighlights
+    }
+
+    /// Re-reads the saved captures off the main thread. `onChange(of: recentRecords)` then refreshes
+    /// the thumbnail if anything differs.
+    private func reloadRecords() {
+        reloadTask?.cancel()
+        reloadTask = Task {
+            while !Task.isCancelled {
+                let before = recentRecords
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    GalleryStore.shared.loadRecords()
+                }.value
+                guard !Task.isCancelled else { return }
+                // A capture or delete landed while reading: the snapshot may predate it, so read again.
+                guard recentRecords == before else { continue }
+                recentRecords = loaded
+                return
+            }
+        }
+    }
+
+    /// Shows the newest capture's thumbnail without touching disk on the main thread.
+    private func refreshLatestThumbnail() {
+        thumbnailTask?.cancel()
+        guard let newest = recentRecords.newest else {
+            latestThumbnail = nil
+            latestThumbnailID = nil
+            return
+        }
+        if let cached = GalleryStore.shared.cachedThumbnail(for: newest) {
+            showThumbnail(cached, for: newest)
+            return
+        }
+        thumbnailTask = Task {
+            let image = await GalleryStore.shared.loadThumbnail(for: newest)
+            guard !Task.isCancelled else { return }
+            showThumbnail(image, for: newest)
+        }
+    }
+
+    private func showThumbnail(_ image: UIImage?, for record: CapturedPhotoRecord) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            latestThumbnail = image
+            latestThumbnailID = record.id
+        }
+        if bouncingCaptureID == record.id {
+            bouncingCaptureID = nil
+            if !reduceMotion {
+                thumbnailBounceCount += 1
+            }
+        }
+    }
+
+    /// Restarts capture after the Gallery closes, only if the camera screen is actually visible.
+    /// `start` is idempotent (the session queue skips `startRunning` when already running).
+    private func resumeCameraIfVisible() {
+        guard isScreenVisible, !showGallery, !camera.authorizationDenied else { return }
+        camera.start(captureMode: settings.captureMode)
+    }
+
+    /// Applies cached / default Prism matrices immediately; runs the Oklab LM solver off the main
+    /// thread on a cache miss. Solves are serialized so dragging a Flight slider never piles up work.
+    private func scheduleResolve(_ flight: PrismFlightSettings) {
+        let previous = resolveTask
+        previous?.cancel()
+        if let cached = PrismPrimaryAuthoring.cachedResolve(flight) {
+            resolvedMatrices = cached
+            resolveTask = nil
+            return
+        }
+        resolveTask = Task {
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            let resolved = await PrismPrimaryAuthoring.resolveInBackground(flight)
+            guard !Task.isCancelled else { return }
+            resolvedMatrices = resolved
+        }
+    }
+
+    private var hasExposureBias: Bool {
+        abs(camera.exposureBiasEV) > 0.05
+    }
+
     private var flashIconName: String {
         switch camera.flashMode {
         case .off: return "bolt.slash"
@@ -260,8 +443,6 @@ public struct CameraScreen: View {
             HStack(spacing: 12) {
                 Text("ISO \(Int(camera.telemetry.iso))")
                 Text(camera.telemetry.shutterDisplay)
-                Text(String(format: "EV %+.1f", camera.exposureBiasEV))
-                    .foregroundStyle(abs(camera.exposureBiasEV) > 0.05 ? .yellow : .white.opacity(0.7))
                 if camera.telemetry.is10BitPreview {
                     Text("10-BIT HLG")
                         .foregroundStyle(.cyan)
@@ -272,62 +453,44 @@ public struct CameraScreen: View {
             .font(.system(size: 11, weight: .medium, design: .monospaced))
             .foregroundStyle(.white.opacity(0.7))
 
-            // Lens Switcher + Compact EV Slider
+            // Exposure compensation (great for RAW ETTR); the value resets to 0 when tapped
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    ForEach(camera.availableLenses) { lens in
-                        Button {
-                            camera.switchLens(to: lens)
-                        } label: {
-                            Text(lens.rawValue)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(camera.activeLens == lens ? .black : .white)
-                                .frame(width: 38, height: 28)
-                                .background(
-                                    camera.activeLens == lens ? Color.yellow : Color.white.opacity(0.14),
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                Text("EV")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                Slider(
+                    value: Binding(
+                        get: { Double(camera.exposureBiasEV) },
+                        set: { camera.setExposureBias(Float($0)) }
+                    ),
+                    in: -3.0...3.0,
+                    step: 0.1
+                )
+                .tint(.yellow)
+                .accessibilityLabel("Exposure compensation")
+                Button {
+                    camera.setExposureBias(0)
+                } label: {
+                    Text(hasExposureBias ? String(format: "%+.1f", camera.exposureBiasEV) : "0.0")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(hasExposureBias ? .yellow : .white.opacity(0.7))
+                        .frame(width: 40, height: 30, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
-
-                Spacer()
-
-                // Quick camera exposure compensation (great for RAW ETTR)
-                HStack(spacing: 6) {
-                    Image(systemName: "plusminus.circle")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
-                    Slider(
-                        value: Binding(
-                            get: { Double(camera.exposureBiasEV) },
-                            set: { camera.setExposureBias(Float($0)) }
-                        ),
-                        in: -3.0...3.0,
-                        step: 0.1
-                    )
-                    .tint(.yellow)
-                    .frame(width: 115)
-                    if abs(camera.exposureBiasEV) > 0.05 {
-                        Button("0") {
-                            camera.setExposureBias(0)
-                        }
-                        .font(.caption2.bold())
-                        .foregroundStyle(.yellow)
-                    }
-                }
+                .buttonStyle(.plain)
+                .disabled(!hasExposureBias)
+                .accessibilityLabel("Reset exposure compensation")
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 28)
 
             // Primary Shutter Bar
             HStack {
-                // RAW Lab / Recent Capture Thumbnail
+                // Gallery / Recent Capture Thumbnail
                 Button {
-                    showDevelopLab = true
+                    showGallery = true
                 } label: {
                     ZStack {
-                        if let thumb = latestThumbnail {
+                        if let thumb = latestThumbnail, let thumbID = latestThumbnailID {
                             Image(uiImage: thumb)
                                 .resizable()
                                 .scaledToFill()
@@ -337,6 +500,9 @@ public struct CameraScreen: View {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .stroke(Color.white.opacity(0.35), lineWidth: 1)
                                 )
+                                // New identity per photo, so a new capture cross-fades over the last one.
+                                .id(thumbID)
+                                .transition(.opacity)
                         } else {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .fill(Color.white.opacity(0.1))
@@ -347,8 +513,14 @@ public struct CameraScreen: View {
                                 )
                         }
                     }
+                    .phaseAnimator([1.0, 1.1], trigger: thumbnailBounceCount) { content, scale in
+                        content.scaleEffect(scale)
+                    } animation: { scale in
+                        scale > 1 ? .easeOut(duration: 0.12) : .spring(duration: 0.3, bounce: 0.4)
+                    }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(recentRecords.isEmpty ? "Gallery" : "Last photo")
 
                 Spacer()
 
@@ -356,6 +528,7 @@ public struct CameraScreen: View {
                 Button {
                     let haptic = UIImpactFeedbackGenerator(style: .medium)
                     haptic.impactOccurred()
+                    blinkShutter()
                     camera.capturePhoto(settings: settings)
                 } label: {
                     ZStack {
@@ -374,6 +547,7 @@ public struct CameraScreen: View {
                 }
                 .disabled(camera.isCapturing)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Take photo")
 
                 Spacer()
 
@@ -424,6 +598,50 @@ public struct CameraScreen: View {
             .transition(.scale(scale: 1.25).combined(with: .opacity))
     }
 
+    /// Yellow lock badge, as in the Camera app. Tapping it returns to continuous AE/AF.
+    private var aeafLockPill: some View {
+        Button {
+            camera.unlockAEAF()
+        } label: {
+            Text("AE/AF LOCK")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.yellow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle().inset(by: -10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Focus and exposure locked")
+        .accessibilityHint("Unlocks focus and exposure.")
+    }
+
+    /// Lens pills floating over the bottom of the viewfinder.
+    private var lensSwitcher: some View {
+        HStack(spacing: 0) {
+            ForEach(camera.availableLenses) { lens in
+                let isActive = camera.activeLens == lens
+                Button {
+                    camera.switchLens(to: lens)
+                } label: {
+                    Text(lens.pillLabel(isActive: isActive))
+                        .font(.system(size: isActive ? 14 : 12, weight: .bold).monospacedDigit())
+                        .foregroundStyle(isActive ? .yellow : .white)
+                        .frame(width: isActive ? 38 : 30, height: isActive ? 38 : 30)
+                        .background(Color.black.opacity(isActive ? 0.55 : 0.35), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(lens.rawValue) lens")
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 2)
+        .background(.ultraThinMaterial, in: Capsule())
+        .animation(.snappy(duration: 0.2), value: camera.activeLens)
+    }
+
     private func splitSliderOverlay(width: CGFloat) -> some View {
         ZStack(alignment: .top) {
             HStack {
@@ -456,16 +674,38 @@ public struct CameraScreen: View {
         }
     }
 
-    private func showFocusReticle(at point: CGPoint) {
+    /// Marks the focus point: briefly for a tap, or until unlocked when `pinned` by an AE/AF lock.
+    private func showFocusReticle(at point: CGPoint, pinned: Bool) {
+        reticleTask?.cancel()
+        isReticlePinned = pinned
         withAnimation(.easeOut(duration: 0.15)) {
             focusReticlePoint = point
         }
-        Task {
-            try? await Task.sleep(nanoseconds: 1_100_000_000)
-            await MainActor.run {
-                withAnimation(.easeOut(duration: 0.25)) {
-                    focusReticlePoint = nil
-                }
+        guard !pinned else { return }
+        reticleTask = Task {
+            try? await Task.sleep(for: .seconds(1.1))
+            guard !Task.isCancelled else { return }
+            hideFocusReticle()
+        }
+    }
+
+    private func hideFocusReticle() {
+        reticleTask?.cancel()
+        isReticlePinned = false
+        withAnimation(.easeOut(duration: 0.25)) {
+            focusReticlePoint = nil
+        }
+    }
+
+    /// ~100 ms black flash over the preview confirming the shot.
+    private func blinkShutter() {
+        shutterBlinkTask?.cancel()
+        isShutterBlinking = true
+        shutterBlinkTask = Task {
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.05)) {
+                isShutterBlinking = false
             }
         }
     }

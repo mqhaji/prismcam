@@ -92,55 +92,7 @@ public struct PrismControlsSheet: View {
             Text("Diffuse white stays anchored to SDR 1.0 (0.18 middle gray) so photos blend naturally with SDR UI instead of glowing like stock iPhone HDR. Only specular highlights extend smoothly up to this peak.")
         }
 
-        Section {
-            Picker("SDR Transfer", selection: $settings.sdrTransferFunction) {
-                ForEach(SDRTransferFunction.allCases) { tf in
-                    Text(tf.displayName).tag(tf)
-                }
-            }
-
-            Picker("Export Format", selection: $settings.exportFormat) {
-                ForEach(ExportContainerFormat.allCases) { fmt in
-                    Text(fmt.displayName).tag(fmt)
-                }
-            }
-
-            Toggle("Save Original DNG to Photos", isOn: $settings.saveRawDNGToPhotos)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Compression Quality")
-                    Spacer()
-                    Text("\(Int(round(settings.compressionQuality * 100)))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $settings.compressionQuality, in: 0.75...1.0, step: 0.01)
-            }
-        } header: {
-            Text("SDR Compatibility & Export")
-        } footer: {
-            Text(settings.sdrTransferFunction.subtitle)
-        }
-
-        Section("Gamut Conditioning & Targets") {
-            Picker("Input Gamut", selection: $settings.inputGamutMode) {
-                ForEach(PrismInputGamutMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
-                }
-            }
-            Picker("SDR Output Gamut", selection: $settings.sdrOutputGamut) {
-                ForEach(PrismGamutTarget.allCases) { g in
-                    Text(g.displayName).tag(g)
-                }
-            }
-            Picker("HDR Output Gamut", selection: $settings.hdrOutputGamut) {
-                ForEach(PrismGamutTarget.allCases) { g in
-                    Text(g.displayName).tag(g)
-                }
-            }
-            Toggle("Gamut Expansion Guard", isOn: $settings.gamutExpansionGuard)
-        }
+        ExportOptionsSections(settings: $settings)
     }
 
     private func headroomPreset(_ title: String, _ stops: Float) -> some View {

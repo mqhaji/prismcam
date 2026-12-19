@@ -14,6 +14,11 @@ public enum CameraLens: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Viewfinder pill label: only the active lens carries the "×", as in the Camera app.
+    public func pillLabel(isActive: Bool) -> String {
+        isActive ? rawValue : rawValue.replacingOccurrences(of: "×", with: "")
+    }
+
     public var deviceType: AVCaptureDevice.DeviceType {
         switch self {
         case .ultraWide: return .builtInUltraWideCamera
@@ -88,6 +93,50 @@ private final class CaptureSessionController: @unchecked Sendable {
         return (dev.iso, CMTimeGetSeconds(dev.exposureDuration), dev.exposureTargetBias)
     }
 
+    /// Bumped on every focus / exposure request so a pending deferred lock is dropped when superseded.
+    private var focusRequestID = 0
+
+    /// Focuses and meters at `point`; with `lock`, both stay fixed once they have settled there.
+    func focusAndExpose(at point: CGPoint, lock: Bool) {
+        focusRequestID += 1
+        guard let dev = currentDevice, (try? dev.lockForConfiguration()) != nil else { return }
+        defer { dev.unlockForConfiguration() }
+
+        if dev.isFocusPointOfInterestSupported {
+            dev.focusPointOfInterest = point
+        }
+        let focusMode: AVCaptureDevice.FocusMode = lock ? .autoFocus : .continuousAutoFocus
+        if dev.isFocusModeSupported(focusMode) {
+            dev.focusMode = focusMode
+        }
+
+        if dev.isExposurePointOfInterestSupported {
+            dev.exposurePointOfInterest = point
+        }
+        if lock && dev.isExposureModeSupported(.autoExpose) {
+            dev.exposureMode = .autoExpose
+        } else if dev.isExposureModeSupported(.continuousAutoExposure) {
+            dev.exposureMode = .continuousAutoExposure
+            if lock {
+                // No one-shot metering on this camera: meter continuously, then lock once settled.
+                lockExposureWhenSettled(device: dev, requestID: focusRequestID, attemptsLeft: 10)
+            }
+        }
+    }
+
+    private func lockExposureWhenSettled(device: AVCaptureDevice, requestID: Int, attemptsLeft: Int) {
+        sessionQueue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self, requestID == self.focusRequestID, device === self.currentDevice else { return }
+            if device.isAdjustingExposure && attemptsLeft > 0 {
+                self.lockExposureWhenSettled(device: device, requestID: requestID, attemptsLeft: attemptsLeft - 1)
+                return
+            }
+            guard device.isExposureModeSupported(.locked), (try? device.lockForConfiguration()) != nil else { return }
+            device.exposureMode = .locked
+            device.unlockForConfiguration()
+        }
+    }
+
     func discoverAvailableLenses() -> [CameraLens] {
         var found: [CameraLens] = []
         for lens in [CameraLens.ultraWide, .wide, .telephoto] {
@@ -150,6 +199,15 @@ private final class CaptureSessionController: @unchecked Sendable {
         if let conn = videoOutput.connection(with: .video), conn.isVideoRotationAngleSupported(90) {
             conn.videoRotationAngle = 90
         }
+        if let photoConn = photoOutput.connection(with: .video), photoConn.isVideoRotationAngleSupported(90) {
+            photoConn.videoRotationAngle = 90
+        }
+
+        // Keep ProRAW enabled alongside Bayer RAW when supported so switching capture modes
+        // requires zero mid-capture pipeline reconfiguration.
+        if photoOutput.isAppleProRAWSupported {
+            photoOutput.isAppleProRAWEnabled = true
+        }
 
         session.commitConfiguration()
         let status = configurePhotoOutput()
@@ -157,13 +215,10 @@ private final class CaptureSessionController: @unchecked Sendable {
     }
 
     func configurePhotoOutput() -> (isRAW: Bool, label: String, is10Bit: Bool) {
-        let wantProRAW = (currentCaptureMode == .linearProRAW) && photoOutput.isAppleProRAWSupported
-        if photoOutput.isAppleProRAWEnabled != wantProRAW {
-            photoOutput.isAppleProRAWEnabled = wantProRAW
-        }
+        let wantProRAW = (currentCaptureMode == .linearProRAW) && photoOutput.isAppleProRAWSupported && photoOutput.isAppleProRAWEnabled
 
         let rawFormats = photoOutput.availableRawPhotoPixelFormatTypes
-        let hasBayer = rawFormats.contains { !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
+        let hasBayer = rawFormats.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
         let hasProRAW = rawFormats.contains { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
         let label: String
         let isRAW: Bool
@@ -276,6 +331,9 @@ public final class CameraManager: NSObject, ObservableObject {
         exposureBiasEV = 0.0
         let ctrl = controller
         ctrl.sessionQueue.async { [weak self] in
+            // Device state outlives the session input: release any AE/AF lock on the outgoing lens so
+            // it is not still locked when switched back to.
+            ctrl.focusAndExpose(at: CGPoint(x: 0.5, y: 0.5), lock: false)
             let res = ctrl.attachLens(lens)
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -303,38 +361,13 @@ public final class CameraManager: NSObject, ObservableObject {
         isAEAFocked = lock
         let ctrl = controller
         ctrl.sessionQueue.async {
-            guard let dev = ctrl.currentDevice else { return }
-            do {
-                try dev.lockForConfiguration()
-                if dev.isFocusPointOfInterestSupported {
-                    dev.focusPointOfInterest = point
-                    dev.focusMode = lock ? .autoFocus : .continuousAutoFocus
-                }
-                if dev.isExposurePointOfInterestSupported {
-                    dev.exposurePointOfInterest = point
-                    dev.exposureMode = lock ? .autoExpose : .continuousAutoExposure
-                }
-                dev.unlockForConfiguration()
-            } catch { }
+            ctrl.focusAndExpose(at: point, lock: lock)
         }
     }
 
+    /// Returns to continuous focus and exposure, metered at the center of the frame.
     public func unlockAEAF() {
-        isAEAFocked = false
-        let ctrl = controller
-        ctrl.sessionQueue.async {
-            guard let dev = ctrl.currentDevice else { return }
-            do {
-                try dev.lockForConfiguration()
-                if dev.isFocusModeSupported(.continuousAutoFocus) {
-                    dev.focusMode = .continuousAutoFocus
-                }
-                if dev.isExposureModeSupported(.continuousAutoExposure) {
-                    dev.exposureMode = .continuousAutoExposure
-                }
-                dev.unlockForConfiguration()
-            } catch { }
-        }
+        focusAndExpose(atNormalizedPoint: CGPoint(x: 0.5, y: 0.5), lock: false)
     }
 
     public func cycleFlashMode() {
@@ -373,20 +406,26 @@ public final class CameraManager: NSObject, ObservableObject {
                     ?? rawFormats.first
             } else {
                 // Pure single-frame Bayer RAW — ZERO Apple computational fusion!
-                selectedRawFormat = rawFormats.first(where: { !AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) })
+                selectedRawFormat = rawFormats.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) })
                     ?? rawFormats.first
             }
 
             if let rawFmt = selectedRawFormat {
                 photoSettings = AVCapturePhotoSettings(rawPixelFormatType: rawFmt)
+                // AVFoundation requires `.speed` for Bayer RAW (setting `.quality` throws NSInvalidArgumentException).
+                if AVCapturePhotoOutput.isBayerRAWPixelFormat(rawFmt) {
+                    photoSettings.photoQualityPrioritization = .speed
+                } else {
+                    photoSettings.photoQualityPrioritization = ctrl.photoOutput.maxPhotoQualityPrioritization
+                }
             } else {
                 photoSettings = AVCapturePhotoSettings()
+                photoSettings.photoQualityPrioritization = ctrl.photoOutput.maxPhotoQualityPrioritization
             }
 
             if ctrl.photoOutput.supportedFlashModes.contains(desiredFlash) {
                 photoSettings.flashMode = desiredFlash
             }
-            photoSettings.photoQualityPrioritization = .quality
 
             ctrl.photoOutput.capturePhoto(with: photoSettings, delegate: delegate)
         }
@@ -455,14 +494,14 @@ public final class CameraManager: NSObject, ObservableObject {
         telemetryTimer?.invalidate()
         let ctrl = controller
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let strongSelf = self else { return }
-            ctrl.sessionQueue.async {
+            guard self != nil else { return }
+            ctrl.sessionQueue.async { [weak self] in
                 guard let snap = ctrl.readExposureSnapshot() else { return }
-                Task { @MainActor [weak strongSelf] in
-                    guard let strongSelf else { return }
-                    strongSelf.telemetry.iso = snap.iso
-                    strongSelf.telemetry.shutterSeconds = snap.shutterSeconds
-                    strongSelf.telemetry.exposureBiasEV = snap.bias
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.telemetry.iso = snap.iso
+                    self.telemetry.shutterSeconds = snap.shutterSeconds
+                    self.telemetry.exposureBiasEV = snap.bias
                 }
             }
         }

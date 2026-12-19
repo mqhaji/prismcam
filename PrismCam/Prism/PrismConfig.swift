@@ -223,8 +223,10 @@ public struct PrismSettings: Codable, Equatable, Sendable {
     // so midtones and diffuse white match SDR UI and only specular highlights extend gently into HDR.
     public var hdrPeakStops: Float = 1.25
 
-    // Gamut conditioning & targets
-    public var inputGamutMode: PrismInputGamutMode = .displayP3
+    // Gamut conditioning & targets.
+    // Input gamut and the expansion guard have no UI: the physical spectral locus never clips real
+    // camera colors but still catches negative-luminance noise.
+    public var inputGamutMode: PrismInputGamutMode = .cieLocus
     public var sdrOutputGamut: PrismGamutTarget = .bt709
     public var hdrOutputGamut: PrismGamutTarget = .displayP3
     public var gamutExpansionGuard: Bool = true
@@ -256,6 +258,8 @@ public struct PrismSettings: Codable, Equatable, Sendable {
     public var colorNoiseReduction: Float = 0.25
     public var lensCorrectionEnabled: Bool = true
     public var highlightRecoveryEnabled: Bool = true
+
+    // White balance trim, applied on the GPU by `PrismWhiteBalance` (never re-demosaics)
     public var whiteBalanceTempOffset: Float = 0.0 // Kelvin delta
     public var whiteBalanceTintOffset: Float = 0.0 // Tint delta
 
@@ -300,7 +304,16 @@ public struct PrismSettings: Codable, Equatable, Sendable {
               let decoded = try? JSONDecoder().decode(PrismSettings.self, from: data) else {
             return .prismRecommended
         }
-        return decoded
+        return decoded.withStandardInputConditioning()
+    }
+
+    /// Settings saved by older builds can carry other input gamut / guard values, which no longer
+    /// have a control to change them back.
+    func withStandardInputConditioning() -> PrismSettings {
+        var copy = self
+        copy.inputGamutMode = PrismSettings.prismRecommended.inputGamutMode
+        copy.gamutExpansionGuard = PrismSettings.prismRecommended.gamutExpansionGuard
+        return copy
     }
 
     public func save() {
@@ -328,6 +341,11 @@ public struct PrismUniforms {
     public var chromaParams: SIMD4<Float>  // x = saturation, y = highlight_saturation, z = splitPosition, w = displayHeadroom
     public var modes: SIMD4<Int32>         // x = contrast_function, y = shoulder_mode, z = output_gamut_mode, w = input_gamut_mode
     public var flags: SIMD4<Int32>         // x = gamut_expansion_guard (0/1), y = outputTransferMode (0=linear, 1=gamma22, 2=sRGB), z = gamutWarning (0/1), w = sdrPreviewClip (0/1)
+
+    // White balance trim (linear BT.709 -> linear BT.709), applied before exposure
+    public var wbCol0: SIMD4<Float>
+    public var wbCol1: SIMD4<Float>
+    public var wbCol2: SIMD4<Float>
 
     public init(
         settings: PrismSettings,
@@ -387,5 +405,13 @@ public struct PrismUniforms {
             gamutWarning ? 1 : 0,
             sdrPreviewClip ? 1 : 0
         )
+
+        let whiteBalance = PrismWhiteBalance.adaptationMatrix(
+            tempOffset: settings.whiteBalanceTempOffset,
+            tintOffset: settings.whiteBalanceTintOffset
+        )
+        self.wbCol0 = SIMD4<Float>(whiteBalance.columns.0, 0)
+        self.wbCol1 = SIMD4<Float>(whiteBalance.columns.1, 0)
+        self.wbCol2 = SIMD4<Float>(whiteBalance.columns.2, 0)
     }
 }
